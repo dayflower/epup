@@ -5,8 +5,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.nfc.NfcAdapter
@@ -24,6 +24,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -98,10 +99,14 @@ class MainActivity : Activity() {
     private lateinit var content: LinearLayout
     private var transferLabel: TextView? = null
     private var transferBar: ProgressBar? = null
+    private var nightMode = false
+    private var confirmation: AlertDialog? = null
+    private var showConfirmationAgain: (() -> Unit)? = null
     private val editable get() = keychain?.palette != null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        nightMode = isNightMode(resources.configuration)
         val prefs = getPreferences(MODE_PRIVATE)
         policy = LzoPolicy.entries.firstOrNull { it.name == prefs.getString("lzoPolicy", null) }
             ?: LzoPolicy.WHEN_SMALLER
@@ -136,6 +141,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        confirmation?.dismiss()
         worker.shutdownNow()
         thumbnails.close()
         ui.removeCallbacks(updateRefreshBar)
@@ -144,6 +150,36 @@ class MainActivity : Activity() {
         }
         super.onDestroy()
     }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val dark = isNightMode(newConfig)
+        if (dark == nightMode) return
+        nightMode = dark
+
+        // Retheme the views without interrupting editing or an active NFC exchange.
+        if (Build.VERSION.SDK_INT >= 29) theme.rebase() else theme.applyStyle(R.style.AppTheme, true)
+        window.setBackgroundDrawableResource(R.color.window_background)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else lightBars, lightBars)
+        } else {
+            @Suppress("DEPRECATION")
+            with(window.decorView) {
+                val lightBars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                systemUiVisibility = (systemUiVisibility and lightBars.inv()) or (if (dark) 0 else lightBars)
+            }
+        }
+
+        val reopenConfirmation = showConfirmationAgain?.takeIf { confirmation?.isShowing == true }
+        confirmation?.dismiss()
+        render()
+        reopenConfirmation?.invoke()
+    }
+
+    private fun isNightMode(config: Configuration) =
+        (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     // Android 13 and later dispatch through the callback registered in render().
     @SuppressLint("GestureBackNavigation")
@@ -342,14 +378,10 @@ class MainActivity : Activity() {
             navigate(Screen.GALLERY)
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("Discard this image?")
-            .setNegativeButton("Keep editing", null)
-            .setPositiveButton("Discard") { _, _ ->
-                clearEditor()
-                navigate(Screen.GALLERY)
-            }
-            .show()
+        confirm("Discard this image?", "Keep editing", "Discard") {
+            clearEditor()
+            navigate(Screen.GALLERY)
+        }
     }
 
     private fun prepareImage(uri: Uri? = null, requestedCrop: CropRegion? = crop) {
@@ -746,11 +778,24 @@ class MainActivity : Activity() {
     private fun confirmDelete(targets: List<GalleryEntry>) {
         val message = if (targets.size == 1) "Delete this image from the gallery?"
             else "Delete ${targets.size} images from the gallery?"
-        AlertDialog.Builder(this)
-            .setTitle(message)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete") { _, _ -> deleteImages(targets) }
-            .show()
+        confirm(message, "Cancel", "Delete") { deleteImages(targets) }
+    }
+
+    private fun confirm(title: String, cancel: String, accept: String, action: () -> Unit) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setNegativeButton(cancel, null)
+            .setPositiveButton(accept) { _, _ -> action() }
+            .create()
+        confirmation = dialog
+        showConfirmationAgain = { confirm(title, cancel, accept, action) }
+        dialog.setOnDismissListener {
+            if (confirmation === dialog) {
+                confirmation = null
+                showConfirmationAgain = null
+            }
+        }
+        dialog.show()
     }
 
     private fun deleteImages(targets: List<GalleryEntry>) {
@@ -883,7 +928,7 @@ class MainActivity : Activity() {
     private fun heading(text: String) {
         label(text).apply {
             textSize = 28f
-            setTextColor(Color.rgb(31, 54, 48))
+            setTextColor(getColor(R.color.heading_text))
             isAccessibilityHeading = true
         }
     }
@@ -893,7 +938,7 @@ class MainActivity : Activity() {
     private fun text(value: String): TextView = TextView(this).apply {
         text = value
         textSize = 16f
-        setTextColor(Color.rgb(34, 44, 41))
+        setTextColor(getColor(R.color.body_text))
         setPadding(0, dp(6), 0, dp(6))
     }
 

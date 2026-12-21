@@ -3,7 +3,6 @@ package com.github.dayflower.epup
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -108,16 +107,16 @@ internal class GalleryTiles(
         val addLabel = TextView(context).apply {
             setText(R.string.add_photo_tile)
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(36, 74, 63))
+            setTextColor(context.getColor(R.color.gallery_tile_accent))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val check = TextView(context).apply {
             text = "✓"
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(context.getColor(R.color.gallery_tile_on_accent))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.rgb(36, 74, 63))
+                setColor(context.getColor(R.color.gallery_tile_accent))
             }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -125,7 +124,7 @@ internal class GalleryTiles(
         init {
             background = GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
-                setColor(Color.rgb(229, 235, 230))
+                setColor(context.getColor(R.color.gallery_tile_background))
             }
             clipToOutline = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES

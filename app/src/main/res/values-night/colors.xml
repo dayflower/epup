@@ -1,0 +1,10 @@
+<resources>
+    <color name="window_background">#161C19</color>
+    <color name="accent">#A8D5C3</color>
+    <color name="heading_text">#E2F0E8</color>
+    <color name="body_text">#DFE8E2</color>
+    <color name="toolbar_icon">#DFE8E2</color>
+    <color name="gallery_tile_background">#24332D</color>
+    <color name="gallery_tile_accent">#B8E2D1</color>
+    <color name="gallery_tile_on_accent">#1B362D</color>
+</resources>
