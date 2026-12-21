@@ -42,7 +42,7 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
-    private enum class Screen { IDENTIFY, GALLERY, DETAIL, EDIT, SETTINGS, TRANSFER }
+    private enum class Screen { IDENTIFY, GALLERY, DETAIL, EDIT, CROP, SETTINGS, TRANSFER }
 
     private sealed interface UploadState {
         data object Preparing : UploadState
@@ -78,6 +78,8 @@ class MainActivity : Activity() {
     private var changingTag = false
     private var source: Bitmap? = null
     private var prepared: PreparedImage? = null
+    private var crop: CropRegion? = null
+    private var cropDraft: CropRegion? = null
     private var entries = listOf<GalleryEntry>()
     private var selected: Selection? = null
     private var selectedEntries: Set<GalleryEntry>? = null
@@ -279,6 +281,7 @@ class MainActivity : Activity() {
                 navigate(Screen.GALLERY)
             }
             Screen.EDIT -> leaveEditor()
+            Screen.CROP -> navigate(Screen.EDIT)
             Screen.SETTINGS -> navigate(Screen.GALLERY)
             Screen.TRANSFER -> {
                 scan = null
@@ -317,6 +320,8 @@ class MainActivity : Activity() {
         source?.recycle()
         source = null
         prepared = null
+        crop = null
+        cropDraft = null
     }
 
     private fun leaveEditor() {
@@ -334,13 +339,14 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun prepareImage(uri: Uri? = null) {
+    private fun prepareImage(uri: Uri? = null, requestedCrop: CropRegion? = crop) {
         val device = keychain ?: return
         val profile = device.profile ?: return
         val palette = device.palette ?: return
         val currentSource = source
         val previousPreview = prepared
-        val resizeMode = resize
+        val resizeMode = if (uri == null) resize else Resize.CROP
+        val region = requestedCrop.takeIf { uri == null }
         val reductionMode = reduction
         val options = reductionOptions
         working = true
@@ -362,7 +368,7 @@ class MainActivity : Activity() {
                     val pixels = IntArray(bitmap.width * bitmap.height)
                     bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
                     bitmap to ImagePreparation.prepare(pixels, bitmap.width, bitmap.height, profile,
-                        palette.keys, resizeMode, reductionMode, options)
+                        palette.keys, resizeMode, reductionMode, options, region)
                 } catch (e: Exception) {
                     if (uri != null) bitmap.recycle()
                     throw e
@@ -372,10 +378,12 @@ class MainActivity : Activity() {
                 result.onSuccess { (bitmap, image) ->
                     if (source !== bitmap) source?.recycle()
                     source = bitmap
+                    crop = region
+                    resize = resizeMode
                     prepared = image
                     notice = ""
                 }.onFailure {
-                    if (uri != null) prepared = previousPreview
+                    if (uri != null || region != crop) prepared = previousPreview
                     notice = "Could not prepare the image. ${it.message.orEmpty()}"
                 }
             }
@@ -460,7 +468,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(16))
         }
-        val body = if (screen == Screen.GALLERY) content else ScrollView(this).apply {
+        val body = if (screen == Screen.GALLERY || screen == Screen.CROP) content else ScrollView(this).apply {
             isFillViewport = true
             addView(content)
         }
@@ -484,6 +492,7 @@ class MainActivity : Activity() {
             Screen.GALLERY -> renderGallery()
             Screen.DETAIL -> renderDetail()
             Screen.EDIT -> renderEditor()
+            Screen.CROP -> renderCrop()
             Screen.SETTINGS -> renderSettings()
             Screen.TRANSFER -> renderTransfer()
         }
@@ -505,7 +514,8 @@ class MainActivity : Activity() {
                 Screen.IDENTIFY -> "Identify keychain"
                 Screen.GALLERY -> selection?.let { "${it.size} selected" } ?: keychain?.profile?.label
                 Screen.DETAIL -> "Image details"
-                Screen.EDIT -> "Add photo"
+                Screen.EDIT -> "Edit photo"
+                Screen.CROP -> "Adjust crop"
                 Screen.SETTINGS -> "Settings"
                 Screen.TRANSFER -> "Transfer to keychain"
             }
@@ -593,7 +603,13 @@ class MainActivity : Activity() {
     }
 
     private fun renderEditor() {
-        content.addButton("Choose photo", !working && editable, ::pickPhoto)
+        prepared?.let(::preview)
+        if (resize == Resize.CROP && source != null) {
+            content.addButton("Adjust crop", !working) {
+                cropDraft = crop
+                navigate(Screen.CROP)
+            }
+        }
         choose("Resize", Resize.entries.map { it.label }, resize.ordinal) {
             resize = Resize.entries[it]
             if (source != null) prepareImage()
@@ -621,9 +637,39 @@ class MainActivity : Activity() {
                 }
             }
         }
+        content.addButton("Choose photo", !working && editable, ::pickPhoto)
         prepared?.let { image ->
-            preview(image)
             content.addButton("Save to gallery", !working) { saveImage(image) }
+        }
+    }
+
+    private fun renderCrop() {
+        val photo = source ?: return
+        val viewport = CropView(this, photo, cropDraft ?: CropRegion.centered(photo.width, photo.height)) {
+            cropDraft = it
+        }
+        content.addView(viewport, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        label("Drag to move · Pinch to zoom").gravity = Gravity.CENTER
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            val zoomStep = 1.25
+            for ((title, description, action) in listOf(
+                Triple("−", "Zoom out", { viewport.zoom(1 / zoomStep) }),
+                Triple("+", "Zoom in", { viewport.zoom(zoomStep) }),
+                Triple("Reset", "Reset crop", viewport::reset),
+            )) {
+                addView(Button(this@MainActivity).apply {
+                    text = title
+                    contentDescription = description
+                    isAllCaps = false
+                    setOnClickListener { action() }
+                })
+            }
+        })
+        content.addButton("Apply") {
+            val adjusted = cropDraft
+            navigate(Screen.EDIT)
+            if (adjusted != crop) prepareImage(requestedCrop = adjusted)
         }
     }
 

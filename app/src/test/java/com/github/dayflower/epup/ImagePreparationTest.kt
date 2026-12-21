@@ -45,6 +45,60 @@ class ImagePreparationTest {
         assertEquals(setOf(Ink.RED), mutedRed.colors)
     }
 
+    @Test fun cropPositionAndZoomDetermineThePixelsInBothDisplayProfiles() {
+        val width = 12
+        val height = 6
+        val centered = CropRegion.centered(width, height)
+        val moved = centered.move(3.0, 0.0, width, height)
+        val zoomed = moved.zoom(3.0, 1.0, 0.5, width, height)
+        assertEquals(6.0, moved.left, 0.0)
+        assertEquals(0.0, moved.top, 0.0)
+        assertEquals(10.0, zoomed.left, 0.0)
+        assertEquals(2.0, zoomed.top, 0.0)
+        assertEquals(2.0, zoomed.side, 0.0)
+        assertEquals(1.0, zoomed.zoom(100.0, 0.5, 0.5, width, height).side, 0.0)
+        assertEquals(48.0, zoomed.zoom(0.01, 0.5, 0.5, width, height).side, 0.0)
+
+        for (target in Profile.entries) {
+            val source = IntArray(width * height) {
+                target.argb(if (it % width >= 9) Ink.BLACK else Ink.WHITE)
+            }
+            fun prepare(resize: Resize, crop: CropRegion? = null) = ImagePreparation.prepare(
+                source, width, height, target, setOf(Ink.BLACK, Ink.WHITE), resize, Reduction.NEAREST, crop = crop,
+            )
+            assertEquals(setOf(Ink.WHITE), prepare(Resize.CROP).colors)
+            assertEquals(setOf(Ink.BLACK, Ink.WHITE), prepare(Resize.CROP, moved).colors)
+            assertEquals(setOf(Ink.BLACK), prepare(Resize.CROP, zoomed).colors)
+            for (mode in listOf(Resize.FIT, Resize.STRETCH)) {
+                assertEquals(prepare(mode).pixels, prepare(mode, zoomed).pixels)
+            }
+        }
+    }
+
+    @Test fun zoomingOutAndPanningAddsWhitePaddingWithoutDitheringIt() {
+        val width = 12
+        val height = 6
+        val centered = CropRegion.centered(width, height)
+        val crop = centered.zoom(0.25, 0.5, 0.5, width, height).move(3.0, 3.0, width, height)
+        assertEquals(24.0, crop.side, 0.0)
+        for (target in Profile.entries) {
+            val source = IntArray(width * height) { target.argb(Ink.BLACK) }
+            val palette = setOf(Ink.BLACK, Ink.WHITE)
+            val size = target.size
+            val expected = List(size * size) { index ->
+                val x = index % size
+                val y = index / size
+                if (x in size / 8 until size * 5 / 8 && y in size / 4 until size / 2) Ink.BLACK else Ink.WHITE
+            }
+            for (method in Reduction.entries) {
+                val image = ImagePreparation.prepare(
+                    source, width, height, target, palette, Resize.CROP, method, crop = crop,
+                )
+                assertEquals(expected, image.pixels)
+            }
+        }
+    }
+
     @Test fun compositesTransparencyBeforeReductionAndUsesOnlyPaletteColors() {
         val palette = setOf(Ink.BLACK, Ink.WHITE)
         for (method in Reduction.entries) {
