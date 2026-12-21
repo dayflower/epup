@@ -3,6 +3,8 @@ package com.github.dayflower.epup
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.Properties
 import java.util.UUID
 
@@ -23,24 +25,44 @@ internal class Gallery(private val root: File) {
             .map { GalleryEntry(it, it.lastModified()) }
             .sortedByDescending { it.savedAt }
 
-    fun save(image: PreparedImage): GalleryEntry {
-        val parent = directory(image.profile)
-        val id = UUID.randomUUID().toString()
-        val staging = File(parent, ".$id")
-        val target = File(parent, id)
-        check(staging.mkdirs()) { "Could not create the gallery entry." }
-        try {
+    fun save(image: PreparedImage): GalleryEntry =
+        publish(directory(image.profile), UUID.randomUUID().toString(), metadata(image)) { output ->
             val bitmap = image.bitmap()
             try {
-                File(staging, "image.png").outputStream().use {
-                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Could not save the PNG." }
-                    it.fd.sync()
-                }
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the PNG." }
             } finally {
                 bitmap.recycle()
             }
+        }
+
+    fun installSample(profile: Profile, openPng: () -> InputStream) {
+        synchronized(sampleLock) {
+            val parent = directory(profile)
+            val target = File(parent, SAMPLE_ID)
+            if (target.exists() || deletedDirectory(target).exists()) return
+
+            publish(parent, SAMPLE_ID, metadata(profile, profile.fallback.keys)) { output ->
+                openPng().use { it.copyTo(output) }
+            }
+        }
+    }
+
+    private fun publish(
+        parent: File,
+        id: String,
+        properties: Properties,
+        writePng: (FileOutputStream) -> Unit,
+    ): GalleryEntry {
+        val staging = File(parent, ".${UUID.randomUUID()}")
+        val target = File(parent, id)
+        check(staging.mkdirs()) { "Could not create the gallery entry." }
+        try {
+            File(staging, "image.png").outputStream().use {
+                writePng(it)
+                it.fd.sync()
+            }
             File(staging, "image.properties").outputStream().use {
-                metadata(image).store(it, null)
+                properties.store(it, null)
                 it.fd.sync()
             }
             check(staging.renameTo(target)) { "Could not publish the gallery entry." }
@@ -52,10 +74,17 @@ internal class Gallery(private val root: File) {
 
     private fun directory(profile: Profile) = File(root, profile.name)
 
+    private fun deletedDirectory(entry: File) = File(entry.parentFile, ".deleted-${entry.name}")
+
     fun delete(entry: GalleryEntry): Boolean {
-        val deleted = File(entry.directory.parentFile, ".deleted-${entry.directory.name}")
+        val deleted = deletedDirectory(entry.directory)
         if (!entry.directory.renameTo(deleted)) return !entry.directory.exists()
-        deleted.deleteRecursively()
+        if (entry.directory.name == SAMPLE_ID) {
+            // Keep the renamed directory so that startup remembers the user's deletion.
+            deleted.listFiles().orEmpty().forEach { it.deleteRecursively() }
+        } else {
+            deleted.deleteRecursively()
+        }
         return true
     }
 
@@ -76,10 +105,15 @@ internal class Gallery(private val root: File) {
     }
 
     companion object {
-        fun metadata(image: PreparedImage) = Properties().apply {
+        private const val SAMPLE_ID = "starter-sample"
+        private val sampleLock = Any()
+
+        fun metadata(image: PreparedImage) = metadata(image.profile, image.colors)
+
+        private fun metadata(profile: Profile, colors: Set<Ink>) = Properties().apply {
             setProperty("version", "1")
-            setProperty("profile", image.profile.name)
-            image.colors.forEach { setProperty("rgb.%06x".format(image.profile.argb(it) and 0xffffff), it.name) }
+            setProperty("profile", profile.name)
+            colors.forEach { setProperty("rgb.%06x".format(profile.argb(it) and 0xffffff), it.name) }
         }
 
         fun storedColors(properties: Properties, profile: Profile): Map<Int, Ink> {

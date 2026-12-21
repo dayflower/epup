@@ -19,6 +19,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -104,6 +105,18 @@ class MainActivity : Activity() {
         val prefs = getPreferences(MODE_PRIVATE)
         policy = LzoPolicy.entries.firstOrNull { it.name == prefs.getString("lzoPolicy", null) }
             ?: LzoPolicy.WHEN_SMALLER
+        worker.execute {
+            // Queue the samples before the first tag identification can open a gallery.
+            for (profile in Profile.entries) {
+                val sample = when (profile) {
+                    Profile.FOUR -> R.raw.gallery_sample_four
+                    Profile.SIX -> R.raw.gallery_sample_six
+                }
+                runCatching {
+                    gallery.installSample(profile) { resources.openRawResource(sample) }
+                }.onFailure { Log.w("epup", "Could not install the ${profile.name} gallery sample.", it) }
+            }
+        }
         render()
     }
 
