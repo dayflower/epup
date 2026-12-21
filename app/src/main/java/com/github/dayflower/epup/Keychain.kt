@@ -6,29 +6,39 @@ internal fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toB
 internal fun Byte.unsigned() = toInt() and 0xff
 internal fun ByteArray.hex() = joinToString(" ") { "%02X".format(it.unsigned()) }
 
-internal enum class Ink(val id: Int, rgb: Int) {
-    BLACK(0, 0x000000),
-    WHITE(1, 0xffffff),
-    RED(2, 0xff0000),
-    YELLOW(3, 0xffff00),
-    GREEN(5, 0x00a040),
-    BLUE(7, 0x0050ff);
-
-    val argb = rgb or 0xff000000.toInt()
+internal enum class Ink(val id: Int) {
+    BLACK(0),
+    WHITE(1),
+    RED(2),
+    YELLOW(3),
+    GREEN(5),
+    BLUE(7),
 }
 
 internal enum class Profile(
     val label: String,
     val size: Int,
     val fallback: Map<Ink, Int>,
+    private val appearanceRgb: Map<Ink, Int>,
 ) {
+    // OpenDisplay/epaper-dithering, spectra_7_3_6color_cr30.json (7.3-inch Spectra 6).
+    // Panel-white-relative D65 Lab converted to sRGB for use as an approximation.
     SIX("240 × 240 · Six colors", 240, mapOf(
         Ink.BLACK to 0, Ink.WHITE to 1, Ink.RED to 3,
         Ink.YELLOW to 2, Ink.GREEN to 6, Ink.BLUE to 5,
+    ), mapOf(
+        Ink.BLACK to 0x493450, Ink.WHITE to 0xffffff, Ink.RED to 0xba3227,
+        Ink.YELLOW to 0xfffb06, Ink.GREEN to 0x3f8b6c, Ink.BLUE to 0x2a7dd5,
     )),
+    // OpenDisplay/epaper-dithering, bwry16_measured.json (2.9-inch GDEY029F51H).
+    // Approximate ink swatches from a photograph, converted from panel-white-relative D65 Lab.
     FOUR("200 × 200 · Four colors", 200, mapOf(
         Ink.BLACK to 0, Ink.WHITE to 1, Ink.YELLOW to 2, Ink.RED to 3,
-    )),
+    ), mapOf(
+        Ink.BLACK to 0x231416, Ink.WHITE to 0xffffff, Ink.YELLOW to 0xffdb1f, Ink.RED to 0xe04e4a,
+    ));
+
+    fun argb(ink: Ink) = appearanceRgb.getValue(ink) or 0xff000000.toInt()
 }
 
 internal enum class Compression { SUPPORTED, UNSUPPORTED, UNKNOWN }

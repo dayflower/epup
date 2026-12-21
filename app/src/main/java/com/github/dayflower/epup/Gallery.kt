@@ -70,7 +70,7 @@ internal class Gallery(private val root: File) {
         fun metadata(image: PreparedImage) = Properties().apply {
             setProperty("version", "1")
             setProperty("profile", image.profile.name)
-            image.colors.forEach { setProperty("rgb.%06x".format(it.argb and 0xffffff), it.name) }
+            image.colors.forEach { setProperty("rgb.%06x".format(image.profile.argb(it) and 0xffffff), it.name) }
         }
 
         fun storedColors(properties: Properties, profile: Profile): Map<Int, Ink> {

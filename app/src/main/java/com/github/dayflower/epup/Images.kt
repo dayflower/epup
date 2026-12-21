@@ -20,7 +20,7 @@ internal class PreparedImage(val profile: Profile, val pixels: List<Ink>) {
     }
 
     val colors get() = pixels.toSet()
-    fun rgbPixels() = IntArray(pixels.size) { pixels[it].argb }
+    fun rgbPixels() = IntArray(pixels.size) { profile.argb(pixels[it]) }
 
     companion object {
         fun fromRgb(profile: Profile, pixels: IntArray, colors: Map<Int, Ink>) =
@@ -56,7 +56,7 @@ internal object ImagePreparation {
         val contentTop = max(0, top)
         val contentRight = min(size, left + scaledWidth)
         val contentBottom = min(size, top + scaledHeight)
-        val intermediate = IntArray(size * size) { Ink.WHITE.argb }
+        val intermediate = IntArray(size * size)
         for (y in contentTop until contentBottom) {
             for (x in contentLeft until contentRight) {
                 val sx = ((x - left + 0.5) * width / scaledWidth - 0.5).coerceIn(0.0, width - 1.0)
@@ -68,7 +68,7 @@ internal object ImagePreparation {
         val output = MutableList(size * size) { Ink.WHITE }
         val errors = if (reduction == Reduction.FLOYD_STEINBERG) FloatArray(size * size * 3) else null
         val channels = floatArrayOf(0f, 0f, 0f)
-        val candidates = Ink.entries.filter { it in palette }
+        val candidates = Ink.entries.filter { it in palette }.map { it to profile.argb(it) }
 
         for (y in contentTop until contentBottom) {
             for (x in contentLeft until contentRight) {
@@ -80,10 +80,10 @@ internal object ImagePreparation {
                     channels[channel] = (component(intermediate[index], channel) + threshold +
                         (errors?.get(index * 3 + channel) ?: 0f)).coerceIn(0f, 255f)
                 }
-                val ink = candidates.minBy { candidate ->
+                val (ink, argb) = candidates.minBy { (_, candidateArgb) ->
                     var distance = 0f
                     for (channel in 0..2) {
-                        val delta = channels[channel] - component(candidate.argb, channel)
+                        val delta = channels[channel] - component(candidateArgb, channel)
                         distance += delta * delta
                     }
                     distance
@@ -96,7 +96,7 @@ internal object ImagePreparation {
                         if (nextX !in contentLeft until contentRight || nextY >= contentBottom) return
                         val next = (nextY * size + nextX) * 3
                         for (channel in 0..2) {
-                            errors[next + channel] += (channels[channel] - component(ink.argb, channel)) * weight
+                            errors[next + channel] += (channels[channel] - component(argb, channel)) * weight
                         }
                     }
                     diffuse(1, 0, 7f / 16)

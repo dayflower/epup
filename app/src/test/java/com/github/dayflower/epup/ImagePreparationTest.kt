@@ -10,21 +10,39 @@ class ImagePreparationTest {
     private val profile = Profile.FOUR
 
     @Test fun resizesToFullNativeDimensionsAndKeepsFitPaddingWhite() {
-        val source = intArrayOf(
-            Ink.BLACK.argb, Ink.RED.argb, Ink.YELLOW.argb, Ink.BLACK.argb,
-            Ink.BLACK.argb, Ink.RED.argb, Ink.YELLOW.argb, Ink.BLACK.argb,
-        )
+        val row = listOf(Ink.BLACK, Ink.RED, Ink.YELLOW, Ink.BLACK)
+        val source = (row + row).map(profile::argb).toIntArray()
         val output = Resize.entries.associateWith {
             ImagePreparation.prepare(source, 4, 2, profile, profile.fallback.keys, it, Reduction.NEAREST)
         }
         assertTrue(output.values.all { it.pixels.size == 40_000 })
         assertEquals(Ink.RED, output.getValue(Resize.CROP).pixels[0])
-        assertEquals(Ink.YELLOW, output.getValue(Resize.CROP).pixels[199])
+        assertEquals(Ink.YELLOW, output.getValue(Resize.CROP).pixels[150])
         assertEquals(Ink.BLACK, output.getValue(Resize.STRETCH).pixels[0])
         val fit = output.getValue(Resize.FIT).pixels
         assertTrue(fit.take(10_000).all { it == Ink.WHITE })
         assertEquals(Ink.BLACK, fit[10_000])
         assertTrue(fit.drop(30_000).all { it == Ink.WHITE })
+    }
+
+    @Test fun dithersAndRendersUsingTheTargetPanelsRed() {
+        assertNotEquals(Profile.FOUR.argb(Ink.RED), Profile.SIX.argb(Ink.RED))
+        for (target in Profile.entries) {
+            val red = target.argb(Ink.RED)
+            assertNotEquals(0xffff0000.toInt(), red)
+            for (method in Reduction.entries) {
+                val image = ImagePreparation.prepare(
+                    intArrayOf(red), 1, 1, target, target.fallback.keys, Resize.STRETCH, method,
+                )
+                assertEquals(setOf(Ink.RED), image.colors)
+                assertTrue(image.rgbPixels().all { it == red })
+            }
+        }
+        val mutedRed = ImagePreparation.prepare(
+            intArrayOf(0xff7f6660.toInt()), 1, 1, profile, profile.fallback.keys, Resize.STRETCH,
+            Reduction.NEAREST,
+        )
+        assertEquals(setOf(Ink.RED), mutedRed.colors)
     }
 
     @Test fun compositesTransparencyBeforeReductionAndUsesOnlyPaletteColors() {
