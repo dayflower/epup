@@ -9,7 +9,9 @@ import java.util.UUID
 internal fun PreparedImage.bitmap(): Bitmap =
     Bitmap.createBitmap(rgbPixels(), profile.size, profile.size, Bitmap.Config.ARGB_8888)
 
-internal data class GalleryEntry(val directory: File, val savedAt: Long)
+internal data class GalleryEntry(val directory: File, val savedAt: Long) {
+    val png get() = File(directory, "image.png")
+}
 
 internal class Gallery(private val root: File) {
     fun list(profile: Profile): List<GalleryEntry> =
@@ -50,12 +52,19 @@ internal class Gallery(private val root: File) {
 
     private fun directory(profile: Profile) = File(root, profile.name)
 
+    fun delete(entry: GalleryEntry): Boolean {
+        val deleted = File(entry.directory.parentFile, ".deleted-${entry.directory.name}")
+        if (!entry.directory.renameTo(deleted)) return !entry.directory.exists()
+        deleted.deleteRecursively()
+        return true
+    }
+
     fun load(entry: GalleryEntry, profile: Profile): PreparedImage {
         val properties = Properties().apply {
             File(entry.directory, "image.properties").inputStream().use(::load)
         }
         val colors = storedColors(properties, profile)
-        val bitmap = requireNotNull(BitmapFactory.decodeFile(File(entry.directory, "image.png").path))
+        val bitmap = requireNotNull(BitmapFactory.decodeFile(entry.png.path))
         try {
             require(bitmap.width == profile.size && bitmap.height == profile.size)
             val pixels = IntArray(profile.size * profile.size)

@@ -1,6 +1,8 @@
 package com.github.dayflower.epup
 
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
@@ -9,30 +11,46 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.nfc.NfcAdapter
 import android.nfc.Tag
+import android.nfc.TagLostException
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.GridView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import java.io.File
-import java.text.DateFormat
-import java.util.Date
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
-    private enum class Screen { IDENTIFY, EDIT, GALLERY, SETTINGS, TRANSFER }
+    private enum class Screen { IDENTIFY, GALLERY, DETAIL, EDIT, SETTINGS, TRANSFER }
+
+    private sealed interface UploadState {
+        data object Preparing : UploadState
+        data object Waiting : UploadState
+        data object Checking : UploadState
+        data class Running(val progress: Progress) : UploadState
+        data class Failed(val message: String) : UploadState
+    }
 
     private sealed interface Scan {
         data object Identify : Scan
@@ -42,6 +60,11 @@ class MainActivity : Activity() {
     private data class Selection(val entry: GalleryEntry, val image: PreparedImage)
 
     private val worker = Executors.newSingleThreadExecutor()
+    private val thumbnails = GalleryThumbnails()
+    private val ui = Handler(Looper.getMainLooper())
+    private val updateRefreshBar = Runnable { updateTransferBar() }
+    private val backCallback by lazy { OnBackInvokedCallback { goBack() } }
+    private var backRegistered = false
     private val nfc by lazy { NfcAdapter.getDefaultAdapter(this) }
     private val gallery by lazy { Gallery(File(filesDir, "gallery")) }
     private var screen = Screen.IDENTIFY
@@ -51,19 +74,27 @@ class MainActivity : Activity() {
     @Volatile private var nfcSession = 0
     private var working = false
     private var keychain: Keychain? = null
+    private var identified: Keychain? = null
+    private var changingTag = false
     private var source: Bitmap? = null
     private var prepared: PreparedImage? = null
     private var entries = listOf<GalleryEntry>()
     private var selected: Selection? = null
+    private var selectedEntries: Set<GalleryEntry>? = null
+    private var grid: GridView? = null
+    private var gridPosition = 0
+    private var gridOffset = 0
     private var resize = Resize.CROP
     private var reduction = Reduction.NEAREST
     private var reductionOptions = ReductionOptions()
     private val diffusionStrengths = (0..100 step 10).toList()
     private var policy = LzoPolicy.WHEN_SMALLER
     private var notice = ""
-    private var transferStatus = ""
+    private var uploadState: UploadState = UploadState.Preparing
+    private var refreshEstimate = 0L
     private lateinit var content: LinearLayout
     private var transferLabel: TextView? = null
+    private var transferBar: ProgressBar? = null
     private val editable get() = keychain?.palette != null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,6 +114,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         foreground = false
+        ui.removeCallbacks(updateRefreshBar)
         nfcSession++
         updateReader()
         super.onPause()
@@ -90,7 +122,19 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         worker.shutdownNow()
+        thumbnails.close()
+        ui.removeCallbacks(updateRefreshBar)
+        if (Build.VERSION.SDK_INT >= 33 && backRegistered) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback)
+        }
         super.onDestroy()
+    }
+
+    // Android 13 and later dispatch through the callback registered in render().
+    @SuppressLint("GestureBackNavigation")
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        if (screen == Screen.IDENTIFY && !changingTag && !working) super.onBackPressed() else goBack()
     }
 
     private fun updateReader() {
@@ -128,24 +172,19 @@ class MainActivity : Activity() {
         scan = null
         working = true
         notice = if (action == Scan.Identify) "Reading keychain…" else ""
-        if (action is Scan.Upload) transferStatus = "Checking destination…"
+        if (action is Scan.Upload) uploadState = UploadState.Checking
         render()
         when (action) {
             Scan.Identify -> worker.execute {
                 val result = runCatching {
-                    val device = AndroidNfc(tag) { nfcSession == session }.use {
+                    AndroidNfc(tag) { nfcSession == session }.use {
                         it.connect()
                         Transfer.identify(it)
                     }
-                    val images = device.profile?.let(gallery::list).orEmpty()
-                    device to images
                 }
                 finishWork {
-                    result.onSuccess { (device, images) ->
-                        keychain = device
-                        entries = images
-                        selected = selected?.takeIf { it.entry in images }
-                        prepared = null
+                    result.onSuccess { device ->
+                        identified = device
                         notice = ""
                     }.onFailure {
                         notice = "Could not read the keychain. ${it.message.orEmpty()}"
@@ -162,20 +201,19 @@ class MainActivity : Activity() {
                         Transfer(SystemClock::elapsedRealtime, Thread::sleep).upload(transport, action.transfer) { progress ->
                             runOnUiThread {
                                 if (isDestroyed) return@runOnUiThread
-                                transferStatus = when (progress) {
-                                    is Progress.Transferring -> "Transferring ${progress.sent} of ${progress.total} fragments. Keep the phone against the keychain."
-                                    Progress.Refreshing -> "Waiting for the display refresh. Keep the phone against the keychain."
-                                    Progress.Completed -> "Display refresh confirmed."
+                                if (progress is Progress.Completed) {
+                                    getPreferences(MODE_PRIVATE).edit().putLong(
+                                        refreshKey(action.transfer.image.profile), progress.refreshMillis,
+                                    ).apply()
                                 }
-                                transferLabel?.text = transferStatus
+                                uploadState = UploadState.Running(progress)
+                                updateTransferStatus()
                             }
                         }
                     }
                 }
                 finishWork {
-                    result.onFailure {
-                        transferStatus = it.message ?: "The NFC exchange failed."
-                    }
+                    result.onFailure { uploadState = UploadState.Failed(uploadError(it)) }
                 }
             }
         }
@@ -194,22 +232,59 @@ class MainActivity : Activity() {
     }
 
     private fun navigate(destination: Screen) {
+        rememberGridPosition()
+        grid = null
         screen = destination
         notice = ""
-        if (destination == Screen.EDIT && prepared == null && source != null && editable) {
-            prepareImage()
-        } else {
-            render()
-        }
+        updateReader()
+        render()
     }
 
     private fun startIdentification() {
-        keychain = null
-        prepared = null
-        entries = emptyList()
+        changingTag = changingTag || screen == Screen.GALLERY
+        identified = null
         scan = Scan.Identify
         navigate(Screen.IDENTIFY)
-        updateReader()
+    }
+
+    private fun openGallery(device: Keychain) {
+        val profile = device.profile ?: return
+        if (keychain?.profile != profile) {
+            gridPosition = 0
+            gridOffset = 0
+        }
+        keychain = device
+        changingTag = false
+        entries = gallery.list(profile)
+        navigate(Screen.GALLERY)
+    }
+
+    private fun goBack() {
+        if (working) return
+        when (screen) {
+            Screen.IDENTIFY -> if (changingTag) {
+                changingTag = false
+                identified = keychain
+                scan = null
+                navigate(Screen.GALLERY)
+            }
+            Screen.GALLERY -> if (selectedEntries != null) {
+                selectedEntries = null
+                render()
+            } else {
+                navigate(Screen.IDENTIFY)
+            }
+            Screen.DETAIL -> {
+                selected = null
+                navigate(Screen.GALLERY)
+            }
+            Screen.EDIT -> leaveEditor()
+            Screen.SETTINGS -> navigate(Screen.GALLERY)
+            Screen.TRANSFER -> {
+                scan = null
+                navigate(Screen.DETAIL)
+            }
+        }
     }
 
     private fun pickPhoto() {
@@ -231,7 +306,32 @@ class MainActivity : Activity() {
     @Deprecated("Uses the platform activity result API.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 1 && resultCode == RESULT_OK) data?.data?.let(::prepareImage)
+        if (requestCode != 1 || resultCode != RESULT_OK || !editable) return
+        data?.data?.let { uri ->
+            if (screen == Screen.GALLERY) navigate(Screen.EDIT)
+            if (screen == Screen.EDIT) prepareImage(uri)
+        }
+    }
+
+    private fun clearEditor() {
+        source?.recycle()
+        source = null
+        prepared = null
+    }
+
+    private fun leaveEditor() {
+        if (source == null) {
+            navigate(Screen.GALLERY)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Discard this image?")
+            .setNegativeButton("Keep editing", null)
+            .setPositiveButton("Discard") { _, _ ->
+                clearEditor()
+                navigate(Screen.GALLERY)
+            }
+            .show()
     }
 
     private fun prepareImage(uri: Uri? = null) {
@@ -239,6 +339,7 @@ class MainActivity : Activity() {
         val profile = device.profile ?: return
         val palette = device.palette ?: return
         val currentSource = source
+        val previousPreview = prepared
         val resizeMode = resize
         val reductionMode = reduction
         val options = reductionOptions
@@ -273,7 +374,10 @@ class MainActivity : Activity() {
                     source = bitmap
                     prepared = image
                     notice = ""
-                }.onFailure { notice = "Could not prepare the image. ${it.message.orEmpty()}" }
+                }.onFailure {
+                    if (uri != null) prepared = previousPreview
+                    notice = "Could not prepare the image. ${it.message.orEmpty()}"
+                }
             }
         }
     }
@@ -287,7 +391,9 @@ class MainActivity : Activity() {
             finishWork {
                 result.onSuccess { entry ->
                     entries = listOf(entry) + entries
-                    selected = Selection(entry, image)
+                    clearEditor()
+                    gridPosition = 0
+                    gridOffset = 0
                     navigate(Screen.GALLERY)
                 }.onFailure { notice = "Could not save the image. ${it.message.orEmpty()}" }
             }
@@ -304,7 +410,7 @@ class MainActivity : Activity() {
             finishWork {
                 result.onSuccess {
                     selected = Selection(entry, it)
-                    notice = ""
+                    navigate(Screen.DETAIL)
                 }.onFailure { notice = "Could not load the saved image. ${it.message.orEmpty()}" }
             }
         }
@@ -313,35 +419,53 @@ class MainActivity : Activity() {
     private fun prepareUpload(image: PreparedImage) {
         val active = keychain ?: return
         val setting = policy
-        screen = Screen.TRANSFER
+        refreshEstimate = getPreferences(MODE_PRIVATE).getLong(refreshKey(image.profile), 0)
         working = true
-        transferStatus = "Preparing NFC payload…"
-        render()
+        uploadState = UploadState.Preparing
+        navigate(Screen.TRANSFER)
         worker.execute {
             val result = runCatching { Transfer.prepare(image, active, setting) }
             finishWork {
                 result.onSuccess {
-                    transferStatus = "Waiting for a keychain. Keep the phone against it until the display refresh is confirmed."
+                    uploadState = UploadState.Waiting
                     scan = Scan.Upload(it)
-                }.onFailure { transferStatus = it.message ?: "Could not prepare the upload." }
+                }.onFailure { uploadState = UploadState.Failed(it.message ?: "Could not prepare the upload.") }
             }
         }
     }
 
     private fun render() {
+        rememberGridPosition()
+        grid = null
+        ui.removeCallbacks(updateRefreshBar)
         transferLabel = null
-        val scroll = ScrollView(this).apply { isFillViewport = true }
-        val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+        transferBar = null
+        if (Build.VERSION.SDK_INT >= 33) {
+            val handleBack = screen != Screen.IDENTIFY || changingTag || working
+            if (handleBack != backRegistered) {
+                if (handleBack) {
+                    onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback,
+                    )
+                } else {
+                    onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback)
+                }
+                backRegistered = handleBack
+            }
         }
+
+        val outer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        outer.addView(topBar())
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(14), dp(20), dp(24))
+            setPadding(dp(16), dp(8), dp(16), dp(16))
         }
-        outer.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        scroll.addView(outer)
-        scroll.setOnApplyWindowInsetsListener { view, insets ->
+        val body = if (screen == Screen.GALLERY) content else ScrollView(this).apply {
+            isFillViewport = true
+            addView(content)
+        }
+        outer.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        outer.setOnApplyWindowInsetsListener { view, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
@@ -352,58 +476,119 @@ class MainActivity : Activity() {
             }
             insets
         }
-        setContentView(scroll)
+        setContentView(outer)
 
-        heading(when (screen) {
-            Screen.IDENTIFY -> "Identify keychain"
-            Screen.EDIT -> "Prepare image"
-            Screen.GALLERY -> "Gallery"
-            Screen.SETTINGS -> "Upload settings"
-            Screen.TRANSFER -> "NFC upload"
-        })
-        if (screen != Screen.IDENTIFY && screen != Screen.TRANSFER) {
-            keychain?.profile?.let { label(it.label) }
-            row {
-                if (screen != Screen.EDIT) addButton("Edit", !working && editable) { navigate(Screen.EDIT) }
-                if (screen != Screen.GALLERY) addButton("Gallery", !working) { navigate(Screen.GALLERY) }
-                if (screen != Screen.SETTINGS) addButton("Settings", !working) { navigate(Screen.SETTINGS) }
-                addButton("Change tag", !working, ::startIdentification)
-            }
-        }
-
+        if (notice.isNotBlank()) label(notice).accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         when (screen) {
             Screen.IDENTIFY -> renderIdentification()
-            Screen.EDIT -> renderEditor()
             Screen.GALLERY -> renderGallery()
-            Screen.SETTINGS -> choose("LZO1X policy", LzoPolicy.entries.map { it.label }, policy.ordinal) {
-                policy = LzoPolicy.entries[it]
-                getPreferences(MODE_PRIVATE).edit().putString("lzoPolicy", policy.name).apply()
-            }
+            Screen.DETAIL -> renderDetail()
+            Screen.EDIT -> renderEditor()
+            Screen.SETTINGS -> renderSettings()
             Screen.TRANSFER -> renderTransfer()
         }
-        if (notice.isNotBlank()) label(notice)
     }
 
-    private fun renderIdentification() {
-        val active = keychain
-        if (active != null) {
-            label(active.assessment)
-            label("Compression: ${active.compression.name.lowercase()}")
-            for (tag in listOf(0xc0, 0xa0, 0xd1, 0xe0)) {
-                val value = active.tlvs[tag]?.let { if (it.isEmpty()) "Empty" else it.hex() } ?: "Absent"
-                label("%02X   %s".format(tag, value))
+    private fun topBar(): LinearLayout = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(56)
+        setPadding(dp(4), dp(4), dp(4), dp(4))
+        val selection = selectedEntries
+        if (screen != Screen.IDENTIFY || changingTag) {
+            addView(barButton(
+                if (selection != null) R.drawable.ic_close else R.drawable.ic_back,
+                if (selection != null) "Cancel selection" else "Back",
+            ) { goBack() })
+        }
+        addView(TextView(this@MainActivity).apply {
+            text = when (screen) {
+                Screen.IDENTIFY -> "Identify keychain"
+                Screen.GALLERY -> selection?.let { "${it.size} selected" } ?: keychain?.profile?.label
+                Screen.DETAIL -> "Image details"
+                Screen.EDIT -> "Add photo"
+                Screen.SETTINGS -> "Settings"
+                Screen.TRANSFER -> "Transfer to keychain"
             }
-            active.paletteError?.let { label(it) }
-            if (active.profile != null) row {
-                addButton("Edit image", editable) { navigate(Screen.EDIT) }
-                addButton("Gallery") { navigate(Screen.GALLERY) }
+            textSize = 20f
+            isAccessibilityHeading = true
+            if (selection != null) accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(dp(8), dp(4), dp(4), dp(4))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        when (screen) {
+            Screen.GALLERY -> if (selection != null) {
+                addView(barButton(R.drawable.ic_delete, "Delete selected images", !working && selection.isNotEmpty()) {
+                    confirmDelete(selection.toList())
+                })
+            } else {
+                addView(overflow(
+                    "Settings" to { navigate(Screen.SETTINGS) },
+                    "Read another tag" to ::startIdentification,
+                ))
+            }
+            Screen.DETAIL -> addView(overflow("Delete" to {
+                selected?.let { confirmDelete(listOf(it.entry)) }
+            }))
+            else -> Unit
+        }
+    }
+
+    private fun barButton(icon: Int, description: String, enabled: Boolean = !working, action: (View) -> Unit) =
+        ImageButton(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            val attrs = obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackgroundBorderless))
+            setBackgroundResource(attrs.getResourceId(0, 0))
+            attrs.recycle()
+            setImageResource(icon)
+            contentDescription = description
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.38f
+            setOnClickListener { action(it) }
+        }
+
+    private fun overflow(vararg actions: Pair<String, () -> Unit>) =
+        barButton(R.drawable.ic_more, "More options") { anchor ->
+            PopupMenu(this, anchor).apply {
+                actions.forEachIndexed { index, (title, _) -> menu.add(0, index, index, title) }
+                setOnMenuItemClickListener {
+                    actions[it.itemId].second()
+                    true
+                }
+                show()
             }
         }
-        if (scan == Scan.Identify) {
-            label("Hold an NFC ePaper keychain against the phone.")
+
+    private fun renderIdentification() {
+        val active = identified
+        if (active != null) {
+            heading(active.assessment)
+            active.profile?.let { profile ->
+                label("${profile.size} × ${profile.size} pixels")
+                label(Transfer.blockedReason(active) ?: "Ready to transfer")
+                content.addButton("Open gallery") { openGallery(active) }
+            }
+            content.addButton("Read another tag", action = ::startIdentification)
+            var details: LinearLayout? = null
+            content.addButton("Tag details") {
+                val previous = details
+                if (previous != null) {
+                    content.removeView(previous)
+                    details = null
+                } else {
+                    details = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(text("Compression: ${active.compression.name.lowercase()}"))
+                        for (tag in listOf(0xc0, 0xa0, 0xd1, 0xe0)) {
+                            val value = active.tlvs[tag]?.let { if (it.isEmpty()) "Empty" else it.hex() } ?: "Absent"
+                            addView(text("%02X   %s".format(tag, value)))
+                        }
+                    }.also(content::addView)
+                }
+            }
+        } else if (scan == Scan.Identify) {
+            heading("Hold the keychain against the phone")
             renderNfcAvailability()
         } else if (!working) {
-            content.addButton(if (active == null) "Tap again" else "Identify another keychain", action = ::startIdentification)
+            content.addButton("Try again", action = ::startIdentification)
         }
     }
 
@@ -442,32 +627,161 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun rememberGridPosition() {
+        val current = grid ?: return
+        val firstTile = current.getChildAt(0) ?: return
+        gridPosition = current.firstVisiblePosition
+        gridOffset = firstTile.top - current.listPaddingTop
+    }
+
     private fun renderGallery() {
-        if (entries.isEmpty()) label("No saved images for this keychain profile.")
-        selected?.let { selection ->
-            preview(selection.image)
-            content.addButton("Upload", !working && keychain?.let(Transfer::blockedReason) == null) {
-                prepareUpload(selection.image)
+        val selection = selectedEntries
+        if (!editable) label(keychain?.paletteError ?: "This tag has no compatible color palette.")
+        val galleryGrid = GridView(this).apply {
+            numColumns = GridView.AUTO_FIT
+            columnWidth = dp(100)
+            horizontalSpacing = dp(8)
+            verticalSpacing = dp(8)
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            adapter = GalleryTiles(this@MainActivity, entries, selection, !working, editable, thumbnails)
+            setOnItemClickListener { _, _, position, _ ->
+                if (position == 0) {
+                    pickPhoto()
+                } else {
+                    val entry = entries[position - 1]
+                    if (selection == null) {
+                        selectImage(entry)
+                    } else {
+                        selectedEntries = if (entry in selection) selection - entry else selection + entry
+                        render()
+                    }
+                }
+            }
+            setOnItemLongClickListener { _, _, position, _ ->
+                if (position == 0 || working || selection != null) {
+                    false
+                } else {
+                    selectedEntries = setOf(entries[position - 1])
+                    render()
+                    true
+                }
             }
         }
-        keychain?.let(Transfer::blockedReason)?.let { label(it) }
-        val dates = DateFormat.getDateTimeInstance()
-        entries.forEach { entry ->
-            val date = dates.format(Date(entry.savedAt))
-            val isSelected = entry == selected?.entry
-            content.addButton(if (isSelected) "Selected · $date" else date, !working && !isSelected) {
-                selectImage(entry)
+        grid = galleryGrid
+        content.addView(galleryGrid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        if (gridPosition != 0 || gridOffset != 0) {
+            galleryGrid.setSelectionFromTop(gridPosition.coerceAtMost(entries.size), gridOffset)
+        }
+    }
+
+    private fun renderDetail() {
+        val image = selected?.image ?: return
+        preview(image)
+        val reason = keychain?.let(Transfer::blockedReason)
+        content.addButton("Transfer to keychain", !working && reason == null) { prepareUpload(image) }
+        reason?.let(::label)
+    }
+
+    private fun confirmDelete(targets: List<GalleryEntry>) {
+        val message = if (targets.size == 1) "Delete this image from the gallery?"
+            else "Delete ${targets.size} images from the gallery?"
+        AlertDialog.Builder(this)
+            .setTitle(message)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ -> deleteImages(targets) }
+            .show()
+    }
+
+    private fun deleteImages(targets: List<GalleryEntry>) {
+        working = true
+        notice = "Deleting images…"
+        render()
+        worker.execute {
+            val removed = targets.filter { runCatching { gallery.delete(it) }.getOrDefault(false) }.toSet()
+            finishWork {
+                entries = entries.filterNot { it in removed }
+                if (selected?.entry in removed) {
+                    selected = null
+                    navigate(Screen.GALLERY)
+                }
+                selectedEntries = if (removed.size == targets.size) null
+                    else selectedEntries?.minus(removed)
+                notice = if (removed.size == targets.size) "" else "Some images could not be deleted."
             }
         }
     }
 
+    private fun refreshKey(profile: Profile) = "refreshMillis.${profile.name}"
+
+    private fun renderSettings() {
+        choose("LZO1X policy", LzoPolicy.entries.map { it.label }, policy.ordinal) {
+            policy = LzoPolicy.entries[it]
+            getPreferences(MODE_PRIVATE).edit().putString("lzoPolicy", policy.name).apply()
+        }
+        val prefs = getPreferences(MODE_PRIVATE)
+        content.addButton("Reset display refresh times", Profile.entries.any { prefs.contains(refreshKey(it)) }) {
+            prefs.edit().apply { Profile.entries.forEach { remove(refreshKey(it)) } }.apply()
+            notice = "Saved display refresh times cleared."
+            render()
+        }
+    }
+
     private fun renderTransfer() {
-        transferLabel = label(transferStatus).apply { accessibilityLiveRegion = TextView.ACCESSIBILITY_LIVE_REGION_POLITE }
-        if (scan is Scan.Upload) renderNfcAvailability()
-        if (!working) content.addButton(if (scan != null) "Cancel" else "Back to gallery") {
-            scan = null
-            updateReader()
-            navigate(Screen.GALLERY)
+        transferBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            content.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(16)))
+        }
+        transferLabel = label("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        updateTransferStatus()
+        if (uploadState == UploadState.Waiting) renderNfcAvailability()
+        if (!working) content.addButton(if (uploadState == UploadState.Waiting) "Cancel" else "Back to image details") {
+            goBack()
+        }
+    }
+
+    private fun updateTransferStatus() {
+        transferLabel?.text = when (val state = uploadState) {
+            UploadState.Preparing -> "Preparing image for transfer…"
+            UploadState.Waiting -> "Hold the keychain against the phone to begin."
+            UploadState.Checking -> "Checking the keychain…"
+            is UploadState.Running -> when (val progress = state.progress) {
+                is Progress.Transferring ->
+                    "Transferring image · ${progress.sent} / ${progress.total}\nKeep the phone against the keychain."
+                is Progress.Refreshing -> "Updating the keychain display…\nKeep the phone against the keychain."
+                is Progress.Completed -> "Display update complete."
+            }
+            is UploadState.Failed -> state.message
+        }
+        updateTransferBar()
+    }
+
+    private fun updateTransferBar() {
+        ui.removeCallbacks(updateRefreshBar)
+        val bar = transferBar ?: return
+        val progress = (uploadState as? UploadState.Running)?.progress
+        val elapsed = (progress as? Progress.Refreshing)?.let {
+            (SystemClock.elapsedRealtime() - it.startedAtMillis).coerceAtLeast(0)
+        }
+        val fraction = when (progress) {
+            is Progress.Transferring -> progress.sent.toDouble() / progress.total
+            is Progress.Refreshing -> elapsed?.takeIf { it < refreshEstimate }?.toDouble()?.div(refreshEstimate)
+            is Progress.Completed -> 1.0
+            null -> if (uploadState == UploadState.Preparing || uploadState == UploadState.Checking) null else 0.0
+        }
+        bar.isIndeterminate = fraction == null
+        if (fraction != null) bar.progress = (fraction * bar.max).toInt()
+        if (foreground && elapsed != null && elapsed < refreshEstimate) {
+            ui.postDelayed(updateRefreshBar, minOf(100, refreshEstimate - elapsed))
+        }
+    }
+
+    private fun uploadError(error: Throwable): String {
+        val lost = generateSequence(error) { it.cause }.any { it is TagLostException }
+        if (!lost) return error.message ?: "The NFC exchange failed."
+        return when ((error as? TransferError)?.phase) {
+            TransferPhase.REFRESH -> "The keychain moved out of range. The display update could not be confirmed."
+            TransferPhase.IMAGE -> "The keychain moved out of range during transfer. Start a new transfer from image details."
+            else -> "The keychain moved out of range before the transfer started."
         }
     }
 
@@ -513,19 +827,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun label(value: String): TextView = TextView(this).apply {
+    private fun label(value: String): TextView = text(value).also(content::addView)
+
+    private fun text(value: String): TextView = TextView(this).apply {
         text = value
         textSize = 16f
         setTextColor(Color.rgb(34, 44, 41))
         setPadding(0, dp(6), 0, dp(6))
-        content.addView(this)
-    }
-
-    private fun row(buttons: LinearLayout.() -> Unit) {
-        content.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            buttons()
-        })
     }
 
     private fun LinearLayout.addButton(label: String, enabled: Boolean = true, action: () -> Unit) {

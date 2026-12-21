@@ -40,6 +40,7 @@ class TransferTest {
         val script = Script {
             when (it[1].unsigned()) {
                 0xd1 -> config()
+                0xd4 -> { millis += 125; ack }
                 0xde -> if (polls++ == 0) busy else idle
                 else -> ack
             }
@@ -50,7 +51,7 @@ class TransferTest {
         assertEquals(expected.map { it.hex() }, script.requests.map { it.hex() })
         assertEquals(listOf(3000L, 750L), script.waits)
         assertEquals(Progress.Transferring(0, prepared.payload.commands.size), states.first())
-        assertEquals(listOf(Progress.Refreshing, Progress.Completed), states.takeLast(2))
+        assertEquals(listOf(Progress.Refreshing(125), Progress.Completed(3750)), states.takeLast(2))
     }
 
     @Test fun uploadsFourColorImagesThroughTheNormalPathAndConfirmsRefresh() {
@@ -77,7 +78,7 @@ class TransferTest {
                 listOf(refreshRequest, statusRequest, statusRequest)
             assertEquals(expected.map { it.hex() }, script.requests.map { it.hex() })
             assertEquals(listOf(3000L, 750L), script.waits)
-            assertEquals(listOf(Progress.Refreshing, Progress.Completed), progress.takeLast(2))
+            assertEquals(listOf(Progress.Refreshing(0), Progress.Completed(3750)), progress.takeLast(2))
         }
     }
 

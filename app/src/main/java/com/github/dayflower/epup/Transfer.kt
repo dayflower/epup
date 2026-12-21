@@ -10,8 +10,8 @@ internal interface TagTransport : Closeable {
 
 internal sealed interface Progress {
     data class Transferring(val sent: Int, val total: Int) : Progress
-    data object Refreshing : Progress
-    data object Completed : Progress
+    data class Refreshing(val startedAtMillis: Long) : Progress
+    data class Completed(val refreshMillis: Long) : Progress
 }
 
 internal enum class TransferPhase { DESTINATION, IMAGE, REFRESH }
@@ -103,6 +103,11 @@ internal class Transfer(
 
         try {
             val destination = Identification.read(exchange(Identification.request))
+            val expected = prepared.image.profile
+            val actual = destination.profile
+            if (actual != null && actual != expected) {
+                throw ProtocolError("Detected ${actual.label}. Hold a ${expected.label} against the phone.")
+            }
             val codes = uploadCodes(prepared.image, destination)
             val payload = if (codes == prepared.codes) prepared.payload else {
                 D3.build(PanelEncoding.encode(prepared.image, codes), prepared.policy)
@@ -127,17 +132,19 @@ internal class Transfer(
             val acknowledged = now()
             remaining(deadline)
             if (!response.contentEquals(ack)) throw ProtocolError("Invalid D4 response (${response.hex()}).")
-            onProgress(Progress.Refreshing)
+            onProgress(Progress.Refreshing(acknowledged))
             val refreshDeadline = minOf(deadline, acknowledged + REFRESH_DEADLINE)
             // Both eligible profiles use these timings and status responses.
             waitFor(FIRST_POLL_DELAY, refreshDeadline)
             while (true) {
                 val reply = exchange(status, refreshDeadline)
-                if (reply.contentEquals(idle)) break
+                if (reply.contentEquals(idle)) {
+                    onProgress(Progress.Completed(now() - acknowledged))
+                    break
+                }
                 if (!reply.contentEquals(busy)) throw ProtocolError("Unexpected refresh status ${reply.hex()}.")
                 waitFor(POLL_INTERVAL, refreshDeadline)
             }
-            onProgress(Progress.Completed)
         } catch (e: IOException) {
             val message = when (phase) {
                 TransferPhase.DESTINATION -> "Destination check failed."
