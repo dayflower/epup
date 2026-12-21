@@ -10,7 +10,58 @@ internal enum class Resize(val label: String) {
 }
 
 internal enum class Reduction(val label: String) {
-    NEAREST("Nearest color"), FLOYD_STEINBERG("Floyd–Steinberg"), BAYER("Bayer ordered"),
+    NEAREST("Nearest color"),
+    FLOYD_STEINBERG("Floyd–Steinberg"),
+    BAYER("Bayer ordered"),
+    JARVIS_JUDICE_NINKE("Jarvis–Judice–Ninke"),
+    STUCKI("Stucki"),
+    ATKINSON("Atkinson"),
+}
+
+internal enum class BayerSize(val side: Int) {
+    TWO(2), FOUR(4), EIGHT(8);
+
+    val label get() = "$side × $side"
+    private val offsets = bayerRanks(side).let { ranks ->
+        val maxRank = ranks.lastIndex
+        FloatArray(ranks.size) { (2 * ranks[it] - maxRank) * 45f / maxRank }
+    }
+
+    fun offsetAt(x: Int, y: Int) = offsets[(y % side) * side + x % side]
+}
+
+internal enum class ScanDirection(val label: String) {
+    LEFT_TO_RIGHT("Left to right"),
+    RIGHT_TO_LEFT("Right to left"),
+    SERPENTINE("Alternating (serpentine)");
+
+    fun step(row: Int) = when (this) {
+        LEFT_TO_RIGHT -> 1
+        RIGHT_TO_LEFT -> -1
+        SERPENTINE -> if (row % 2 == 0) 1 else -1
+    }
+}
+
+internal data class ReductionOptions(
+    val bayerSize: BayerSize = BayerSize.FOUR,
+    val scanDirection: ScanDirection = ScanDirection.LEFT_TO_RIGHT,
+    val diffusionStrength: Int = 100,
+) {
+    init {
+        require(diffusionStrength in 0..100)
+    }
+}
+
+private fun bayerRanks(side: Int): IntArray {
+    if (side == 1) return intArrayOf(0)
+    val half = side / 2
+    val smaller = bayerRanks(half)
+    val quadrantOffsets = intArrayOf(0, 2, 3, 1)
+    return IntArray(side * side) { index ->
+        val x = index % side
+        val y = index / side
+        4 * smaller[(y % half) * half + x % half] + quadrantOffsets[(y / half) * 2 + x / half]
+    }
 }
 
 internal class PreparedImage(val profile: Profile, val pixels: List<Ink>) {
@@ -31,7 +82,41 @@ internal class PreparedImage(val profile: Profile, val pixels: List<Ink>) {
 }
 
 internal object ImagePreparation {
-    private val bayer = intArrayOf(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
+    private data class DiffusionTap(val dx: Int, val dy: Int, val weight: Float)
+    private const val DIFFUSION_MARGIN = 16
+
+    private val diffusionKernels = mapOf(
+        Reduction.FLOYD_STEINBERG to diffusionKernel(16,
+            intArrayOf(0, 0, 7),
+            intArrayOf(3, 5, 1),
+        ),
+        Reduction.JARVIS_JUDICE_NINKE to diffusionKernel(48,
+            intArrayOf(0, 0, 0, 7, 5),
+            intArrayOf(3, 5, 7, 5, 3),
+            intArrayOf(1, 3, 5, 3, 1),
+        ),
+        Reduction.STUCKI to diffusionKernel(42,
+            intArrayOf(0, 0, 0, 8, 4),
+            intArrayOf(2, 4, 8, 4, 2),
+            intArrayOf(1, 2, 4, 2, 1),
+        ),
+        Reduction.ATKINSON to diffusionKernel(8,
+            intArrayOf(0, 0, 0, 1, 1),
+            intArrayOf(0, 1, 1, 1, 0),
+            intArrayOf(0, 0, 1, 0, 0),
+        ),
+    )
+
+    fun usesErrorDiffusion(reduction: Reduction) = reduction in diffusionKernels
+
+    // The center column of the first row marks the current pixel.
+    private fun diffusionKernel(divisor: Int, vararg rows: IntArray): List<DiffusionTap> = buildList {
+        for ((dy, row) in rows.withIndex()) {
+            for ((column, numerator) in row.withIndex()) {
+                if (numerator != 0) add(DiffusionTap(column - row.size / 2, dy, numerator.toFloat() / divisor))
+            }
+        }
+    }
 
     fun prepare(
         source: IntArray,
@@ -41,6 +126,7 @@ internal object ImagePreparation {
         palette: Set<Ink>,
         resize: Resize,
         reduction: Reduction,
+        options: ReductionOptions = ReductionOptions(),
     ): PreparedImage {
         require(width > 0 && height > 0 && source.size == width * height)
         require(Ink.WHITE in palette && profile.fallback.keys.containsAll(palette))
@@ -66,19 +152,33 @@ internal object ImagePreparation {
         }
 
         val output = MutableList(size * size) { Ink.WHITE }
-        val errors = if (reduction == Reduction.FLOYD_STEINBERG) FloatArray(size * size * 3) else null
+        val bayer = options.bayerSize.takeIf { reduction == Reduction.BAYER }
+        val kernel = diffusionKernels[reduction].orEmpty().map { tap ->
+            tap.copy(weight = tap.weight * (options.diffusionStrength / 100f))
+        }
+        // Extend edge pixels so diffusion can settle before it reaches the visible image.
+        val margin = if (kernel.isNotEmpty() && options.diffusionStrength != 0) DIFFUSION_MARGIN else 0
+        val scanLeft = contentLeft - margin
+        val scanTop = contentTop - margin
+        val scanRight = contentRight + margin
+        val scanWidth = scanRight - scanLeft
+        val errors = if (margin > 0) FloatArray(scanWidth * (contentBottom - scanTop) * 3) else null
         val channels = floatArrayOf(0f, 0f, 0f)
         val candidates = Ink.entries.filter { it in palette }.map { it to profile.argb(it) }
 
-        for (y in contentTop until contentBottom) {
-            for (x in contentLeft until contentRight) {
-                val index = y * size + x
-                val threshold = if (reduction == Reduction.BAYER) {
-                    (bayer[(y % 4) * 4 + x % 4] - 7.5f) * 6f
-                } else 0f
+        for (y in scanTop until contentBottom) {
+            val sourceY = y.coerceAtLeast(contentTop)
+            val errorRow = (y - scanTop) * scanWidth
+            val step = if (errors == null) 1 else options.scanDirection.step(y - contentTop)
+            val columns = if (step > 0) scanLeft until scanRight else scanRight - 1 downTo scanLeft
+            for (x in columns) {
+                val sourceX = x.coerceIn(contentLeft, contentRight - 1)
+                val index = sourceY * size + sourceX
+                val errorIndex = (errorRow + x - scanLeft) * 3
+                val threshold = bayer?.offsetAt(x, y) ?: 0f
                 for (channel in 0..2) {
                     channels[channel] = (component(intermediate[index], channel) + threshold +
-                        (errors?.get(index * 3 + channel) ?: 0f)).coerceIn(0f, 255f)
+                        (errors?.get(errorIndex + channel) ?: 0f)).coerceIn(0f, 255f)
                 }
                 val (ink, argb) = candidates.minBy { (_, candidateArgb) ->
                     var distance = 0f
@@ -88,21 +188,17 @@ internal object ImagePreparation {
                     }
                     distance
                 }
-                output[index] = ink
+                if (x == sourceX && y == sourceY) output[index] = ink
                 if (errors != null) {
-                    fun diffuse(dx: Int, dy: Int, weight: Float) {
-                        val nextX = x + dx
+                    for ((dx, dy, weight) in kernel) {
+                        val nextX = x + dx * step
                         val nextY = y + dy
-                        if (nextX !in contentLeft until contentRight || nextY >= contentBottom) return
-                        val next = (nextY * size + nextX) * 3
+                        if (nextX !in scanLeft until scanRight || nextY >= contentBottom) continue
+                        val next = (errorRow + dy * scanWidth + nextX - scanLeft) * 3
                         for (channel in 0..2) {
                             errors[next + channel] += (channels[channel] - component(argb, channel)) * weight
                         }
                     }
-                    diffuse(1, 0, 7f / 16)
-                    diffuse(-1, 1, 3f / 16)
-                    diffuse(0, 1, 5f / 16)
-                    diffuse(1, 1, 1f / 16)
                 }
             }
         }

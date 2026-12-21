@@ -57,6 +57,8 @@ class MainActivity : Activity() {
     private var selected: Selection? = null
     private var resize = Resize.CROP
     private var reduction = Reduction.NEAREST
+    private var reductionOptions = ReductionOptions()
+    private val diffusionStrengths = (0..100 step 10).toList()
     private var policy = LzoPolicy.WHEN_SMALLER
     private var notice = ""
     private var transferStatus = ""
@@ -239,6 +241,7 @@ class MainActivity : Activity() {
         val currentSource = source
         val resizeMode = resize
         val reductionMode = reduction
+        val options = reductionOptions
         working = true
         prepared = null
         notice = "Preparing image…"
@@ -258,7 +261,7 @@ class MainActivity : Activity() {
                     val pixels = IntArray(bitmap.width * bitmap.height)
                     bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
                     bitmap to ImagePreparation.prepare(pixels, bitmap.width, bitmap.height, profile,
-                        palette.keys, resizeMode, reductionMode)
+                        palette.keys, resizeMode, reductionMode, options)
                 } catch (e: Exception) {
                     if (uri != null) bitmap.recycle()
                     throw e
@@ -412,7 +415,26 @@ class MainActivity : Activity() {
         }
         choose("Reduction", Reduction.entries.map { it.label }, reduction.ordinal) {
             reduction = Reduction.entries[it]
-            if (source != null) prepareImage()
+            if (source != null) prepareImage() else render()
+        }
+        when {
+            reduction == Reduction.BAYER -> {
+                choose("Bayer matrix size", BayerSize.entries.map { it.label }, reductionOptions.bayerSize.ordinal) {
+                    reductionOptions = reductionOptions.copy(bayerSize = BayerSize.entries[it])
+                    if (source != null) prepareImage()
+                }
+            }
+            ImagePreparation.usesErrorDiffusion(reduction) -> {
+                choose("Scan direction", ScanDirection.entries.map { it.label }, reductionOptions.scanDirection.ordinal) {
+                    reductionOptions = reductionOptions.copy(scanDirection = ScanDirection.entries[it])
+                    if (source != null) prepareImage()
+                }
+                choose("Error diffusion strength", diffusionStrengths.map { "$it%" },
+                    diffusionStrengths.indexOf(reductionOptions.diffusionStrength)) {
+                    reductionOptions = reductionOptions.copy(diffusionStrength = diffusionStrengths[it])
+                    if (source != null) prepareImage()
+                }
+            }
         }
         prepared?.let { image ->
             preview(image)
