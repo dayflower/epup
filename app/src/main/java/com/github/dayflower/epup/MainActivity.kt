@@ -524,7 +524,7 @@ class MainActivity : Activity() {
         }
         addView(TextView(this@MainActivity).apply {
             text = when (screen) {
-                Screen.IDENTIFY -> "Identify keychain"
+                Screen.IDENTIFY -> getString(if (changingTag) R.string.identify_keychain else R.string.app_name)
                 Screen.GALLERY -> selection?.let { "${it.size} selected" } ?: keychain?.profile?.label
                 Screen.DETAIL -> "Image details"
                 Screen.EDIT -> "Edit photo"
@@ -581,6 +581,7 @@ class MainActivity : Activity() {
         }
 
     private fun renderIdentification() {
+        if (!changingTag) heading(getString(R.string.identify_keychain))
         val active = identified
         if (active != null) {
             heading(active.assessment)
@@ -608,7 +609,8 @@ class MainActivity : Activity() {
                 }
             }
         } else if (scan == Scan.Identify) {
-            heading("Hold the keychain against the phone")
+            val instruction = "Hold the keychain against the phone"
+            if (changingTag) heading(instruction) else label(instruction)
             renderNfcAvailability()
         } else if (!working) {
             content.addButton("Try again", action = ::startIdentification)
