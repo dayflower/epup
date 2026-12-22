@@ -43,7 +43,8 @@ jobs:
           java-version: '17'
           cache: gradle
       - name: Install Android SDK packages
-        run: sdkmanager 'platforms;android-36' 'platforms;android-37.0' "build-tools;$BUILD_TOOLS_VERSION"
+        run: |
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'platforms;android-37.0' "build-tools;$BUILD_TOOLS_VERSION"
       - name: Check and build
         run: ./gradlew --no-daemon --continue :app:check :app:assembleRelease
       - name: Verify APK version matches tag

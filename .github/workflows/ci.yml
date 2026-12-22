@@ -28,7 +28,8 @@ jobs:
           java-version: '17'
           cache: gradle
       - name: Install Android SDK packages
-        run: sdkmanager 'platforms;android-36' 'platforms;android-37.0' 'build-tools;36.0.0'
+        run: |
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'platforms;android-37.0' 'build-tools;36.0.0'
       - name: Check and build
         run: ./gradlew --no-daemon --continue :app:check :app:assembleDebug
       - name: Upload check reports
