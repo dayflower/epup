@@ -10,8 +10,9 @@ internal enum class Resize(
     val label: String,
 ) {
     CROP("Crop"),
+    FIT("Fit"),
     STRETCH("Stretch"),
-    FIT("Fit with white padding"),
+    ADJUST("Adjust"),
 }
 
 // Coordinates describe the edges of a square in source-image pixels.
@@ -35,9 +36,7 @@ internal data class CropRegion private constructor(
         width: Int,
         height: Int,
     ): CropRegion {
-        val minSide = max(1.0, min(width, height) / 8.0)
-        val maxSide = max(width, height) * 4.0
-        val newSide = (side / factor).coerceIn(minSide, maxSide)
+        val newSide = (side / factor).coerceIn(minSide(width, height), maxSide(width, height))
         return bounded(
             left + (side - newSide) * focusX,
             top + (side - newSide) * focusY,
@@ -48,13 +47,31 @@ internal data class CropRegion private constructor(
     }
 
     companion object {
+        fun minSide(
+            width: Int,
+            height: Int,
+        ) = max(1.0, min(width, height) / 8.0)
+
+        fun maxSide(
+            width: Int,
+            height: Int,
+        ) = max(width, height) * 4.0
+
         fun centered(
             width: Int,
             height: Int,
-        ): CropRegion {
-            val side = min(width, height).toDouble()
-            return CropRegion((width - side) / 2, (height - side) / 2, side)
-        }
+        ) = centeredSquare(width, height, min(width, height).toDouble())
+
+        fun fit(
+            width: Int,
+            height: Int,
+        ) = centeredSquare(width, height, max(width, height).toDouble())
+
+        private fun centeredSquare(
+            width: Int,
+            height: Int,
+            side: Double,
+        ) = CropRegion((width - side) / 2, (height - side) / 2, side)
 
         private fun bounded(
             left: Double,
@@ -242,7 +259,12 @@ internal object ImagePreparation {
         require(width > 0 && height > 0 && source.size == width * height)
         require(Ink.WHITE in palette && profile.fallback.keys.containsAll(palette))
         val size = profile.size
-        val region = if (resize == Resize.CROP) crop ?: CropRegion.centered(width, height) else null
+        val region =
+            when (resize) {
+                Resize.CROP -> CropRegion.centered(width, height)
+                Resize.ADJUST -> crop ?: CropRegion.centered(width, height)
+                Resize.FIT, Resize.STRETCH -> null
+            }
         val fitScale = size.toDouble() / max(width, height)
         val scaledWidth = if (resize == Resize.FIT) (width * fitScale).roundToInt().coerceAtLeast(1) else size
         val scaledHeight = if (resize == Resize.FIT) (height * fitScale).roundToInt().coerceAtLeast(1) else size

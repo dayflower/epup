@@ -75,20 +75,19 @@ internal class GalleryTiles(
     private val entries: List<GalleryEntry>,
     private val selection: Set<GalleryEntry>?,
     private val enabled: Boolean,
-    private val canAdd: Boolean,
     private val thumbnails: GalleryThumbnails,
 ) : BaseAdapter() {
     private val dates = DateFormat.getDateTimeInstance()
 
-    override fun getCount() = entries.size + 1
+    override fun getCount() = entries.size
 
-    override fun getItem(position: Int) = entries.getOrNull(position - 1)
+    override fun getItem(position: Int) = entries[position]
 
     override fun getItemId(position: Int) = position.toLong()
 
-    override fun areAllItemsEnabled() = false
+    override fun areAllItemsEnabled() = enabled
 
-    override fun isEnabled(position: Int) = enabled && (position != 0 || (canAdd && selection == null))
+    override fun isEnabled(position: Int) = enabled
 
     override fun getView(
         position: Int,
@@ -100,22 +99,10 @@ internal class GalleryTiles(
         val selected = selection != null && entry in selection
         tile.alpha = if (isEnabled(position)) 1f else 0.5f
         tile.isActivated = selected
-        tile.contentDescription =
-            if (entry == null) {
-                context.getString(R.string.add_photo)
-            } else {
-                val summary = if (selected) R.string.selected_gallery_image else R.string.gallery_image
-                context.getString(summary, dates.format(Date(entry.savedAt)))
-            }
-        tile.addLabel.visibility = if (entry == null) View.VISIBLE else View.GONE
-        tile.image.visibility = if (entry == null) View.GONE else View.VISIBLE
+        val summary = if (selected) R.string.selected_gallery_image else R.string.gallery_image
+        tile.contentDescription = context.getString(summary, dates.format(Date(entry.savedAt)))
         tile.check.visibility = if (selected) View.VISIBLE else View.GONE
-        if (entry != null) {
-            thumbnails.bind(entry, tile.image)
-        } else {
-            tile.image.tag = null
-            tile.image.setImageDrawable(null)
-        }
+        thumbnails.bind(entry, tile.image)
         return tile
     }
 
@@ -129,13 +116,6 @@ internal class GalleryTiles(
         val image =
             ImageView(context).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-        val addLabel =
-            TextView(context).apply {
-                setText(R.string.add_photo_tile)
-                gravity = Gravity.CENTER
-                setTextColor(context.getColor(R.color.gallery_tile_accent))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
         val check =
@@ -160,7 +140,6 @@ internal class GalleryTiles(
             clipToOutline = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             addView(image, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-            addView(addLabel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             addView(
                 check,
                 LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END).apply {

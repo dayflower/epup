@@ -89,12 +89,19 @@ internal class Transfer(
             image: PreparedImage,
             keychain: Keychain,
         ): Map<Ink, Int> {
-            blockedReason(keychain)?.let { throw ProtocolError(it) }
-            if (image.profile != keychain.profile) throw ProtocolError("The destination profile does not match the saved image.")
+            blockedReason(keychain, image)?.let { throw ProtocolError(it) }
+            return image.colors.associateWith(checkNotNull(keychain.palette)::getValue)
+        }
+
+        fun blockedReason(
+            keychain: Keychain,
+            image: PreparedImage,
+        ): String? {
+            blockedReason(keychain)?.let { return it }
+            if (image.profile != keychain.profile) return "The destination profile does not match the saved image."
             val palette = checkNotNull(keychain.palette)
-            return image.colors.associateWith { ink ->
-                palette[ink] ?: throw ProtocolError("The destination palette cannot represent ${ink.name.lowercase()}.")
-            }
+            val missingInk = image.colors.firstOrNull { it !in palette }
+            return missingInk?.let { "The destination palette cannot represent ${it.name.lowercase()}." }
         }
     }
 

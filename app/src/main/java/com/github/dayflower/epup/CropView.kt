@@ -12,6 +12,9 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 // The crop editor creates this view in code with the photo and initial crop.
 @SuppressLint("ViewConstructor")
@@ -25,7 +28,10 @@ internal class CropView(
     private val frame = RectF()
     private val imageBounds = RectF()
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val guides = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val minSide = CropRegion.minSide(photo.width, photo.height)
+    private val maxSide = CropRegion.maxSide(photo.width, photo.height)
+    var onZoomChanged: ((Int) -> Unit)? = null
+    val zoomPercent get() = (100 * ln(crop.side / maxSide) / ln(minSide / maxSide)).roundToInt()
     private var lastX = 0f
     private var lastY = 0f
     private val panActions =
@@ -61,7 +67,7 @@ internal class CropView(
         }
 
     init {
-        contentDescription = "Photo and square crop area"
+        contentDescription = "Photo position in the square display"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
@@ -69,14 +75,18 @@ internal class CropView(
 
     private fun fractionY(y: Float) = (y - frame.top).toDouble() / frame.height()
 
-    fun zoom(factor: Double) = update(crop.zoom(factor, 0.5, 0.5, photo.width, photo.height))
+    fun zoomTo(position: Double) {
+        val side = maxSide * (minSide / maxSide).pow(position)
+        update(crop.zoom(crop.side / side, 0.5, 0.5, photo.width, photo.height))
+    }
 
-    fun reset() = update(CropRegion.centered(photo.width, photo.height))
+    fun reset() = update(CropRegion.fit(photo.width, photo.height))
 
     private fun update(next: CropRegion) {
         if (crop == next) return
         crop = next
         onChange(crop)
+        onZoomChanged?.invoke(zoomPercent)
         invalidate()
     }
 
@@ -112,40 +122,25 @@ internal class CropView(
             (x + photo.width * scale).toFloat(),
             (y + photo.height * scale).toFloat(),
         )
-        guides.style = Paint.Style.FILL
-        guides.color = Color.WHITE
-        canvas.drawRect(frame, guides)
-        canvas.drawRect(imageBounds, guides)
-        canvas.drawBitmap(photo, null, imageBounds, imagePaint)
-
         canvas.save()
-        canvas.clipOutRect(frame)
-        canvas.drawColor(0x99000000.toInt())
+        canvas.clipRect(frame)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(photo, null, imageBounds, imagePaint)
         canvas.restore()
-
-        guides.color = 0x88ffffff.toInt()
-        guides.strokeWidth = resources.displayMetrics.density
-        for (i in 1..2) {
-            val offset = frame.width() * i / 3
-            canvas.drawLine(frame.left + offset, frame.top, frame.left + offset, frame.bottom, guides)
-            canvas.drawLine(frame.left, frame.top + offset, frame.right, frame.top + offset, guides)
-        }
-        guides.color = Color.WHITE
-        guides.style = Paint.Style.STROKE
-        guides.strokeWidth *= 2
-        canvas.drawRect(frame, guides)
     }
 
-    // Panning also has accessibility actions, and zoom has separate buttons.
+    // Panning also has accessibility actions, and zoom has a separate slider.
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (frame.isEmpty) return false
         pinch.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                parent.requestDisallowInterceptTouchEvent(true)
                 lastX = event.x
                 lastY = event.y
             }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> parent.requestDisallowInterceptTouchEvent(false)
             MotionEvent.ACTION_MOVE ->
                 if (event.pointerCount == 1) {
                     pan(crop, event.x - lastX, event.y - lastY)

@@ -96,9 +96,10 @@ class ImagePreparationTest {
                 crop = crop,
             )
             assertEquals(setOf(Ink.WHITE), prepare(Resize.CROP).colors)
-            assertEquals(setOf(Ink.BLACK, Ink.WHITE), prepare(Resize.CROP, moved).colors)
-            assertEquals(setOf(Ink.BLACK), prepare(Resize.CROP, zoomed).colors)
-            for (mode in listOf(Resize.FIT, Resize.STRETCH)) {
+            assertEquals(setOf(Ink.BLACK, Ink.WHITE), prepare(Resize.ADJUST, moved).colors)
+            assertEquals(setOf(Ink.BLACK), prepare(Resize.ADJUST, zoomed).colors)
+            assertEquals(prepare(Resize.FIT).pixels, prepare(Resize.ADJUST, CropRegion.fit(width, height)).pixels)
+            for (mode in listOf(Resize.CROP, Resize.FIT, Resize.STRETCH)) {
                 assertEquals(prepare(mode).pixels, prepare(mode, zoomed).pixels)
             }
         }
@@ -128,7 +129,7 @@ class ImagePreparationTest {
                         height,
                         target,
                         palette,
-                        Resize.CROP,
+                        Resize.ADJUST,
                         method,
                         crop = crop,
                     )
