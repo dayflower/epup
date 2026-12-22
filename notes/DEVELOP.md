@@ -4,6 +4,16 @@ The app identifies the keychain, opens the matching gallery, and verifies the de
 
 See [AGENTS.md](../AGENTS.md) for Android build and test commands and the code map.
 
+## CI and releases
+
+Pull requests into `main` and pushes to `main` run Gradle checks and build the debug APK. The checks include JVM tests, Android Lint, and any style checks enabled in the build. The workflow run provides the reports and, on success, an installable debug APK.
+
+1. Set `versionName` and increase `versionCode` in [app/build.gradle.kts](../app/build.gradle.kts), then merge the change into `main` and wait for CI to pass.
+2. Tag that commit with `v` followed by the version name (for example, `v0.1.5`) and push that tag to GitHub.
+3. Check the generated release notes and install the signed APK from the draft on an NFC-enabled phone before publishing. When updating an existing release, also check that the APK installs over the previous version.
+
+The release workflow uses the Base64-encoded PKCS #8 DER key in the `ANDROID_SIGNING_KEY_BASE64` Actions secret and the corresponding [public certificate](../.github/signing/epup-cert.pem). Keep a secure backup of both signing files and the local key passphrase for future updates.
+
 ## Supported keychains and panels
 
 | NFC keychain | Good Display panel | Resolution | Inks | Public datasheet |

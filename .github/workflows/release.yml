@@ -1,0 +1,121 @@
+name: Android release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    name: Build and sign release APK
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_TOOLS_VERSION: 36.0.0
+      UNSIGNED_APK: app/build/outputs/apk/release/app-release-unsigned.apk
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release tag
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Release tags must use vX.Y.Z.' >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo 'The release tag must point to a commit on main.' >&2
+            exit 1
+          fi
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-36' 'platforms;android-37.0' "build-tools;$BUILD_TOOLS_VERSION"
+      - name: Check and build
+        run: ./gradlew --no-daemon --continue :app:check :app:assembleRelease
+      - name: Verify APK version matches tag
+        run: |
+          version=$(jq -er '.elements[0].versionName' app/build/outputs/apk/release/output-metadata.json)
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match APK version $version." >&2
+            exit 1
+          fi
+      - name: Sign and verify APK
+        env:
+          ANDROID_SIGNING_KEY_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_BASE64 }}
+        run: |
+          if [[ -z "$ANDROID_SIGNING_KEY_BASE64" ]]; then
+            echo 'Set the ANDROID_SIGNING_KEY_BASE64 Actions secret before releasing.' >&2
+            exit 1
+          fi
+
+          build_tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/epup-signing.XXXXXX")
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          umask 077
+          printf '%s' "$ANDROID_SIGNING_KEY_BASE64" | base64 --decode > "$signing_dir/key.pk8"
+          unset ANDROID_SIGNING_KEY_BASE64
+
+          "$build_tools/zipalign" -P 16 -f 4 "$UNSIGNED_APK" "$signing_dir/aligned.apk"
+          mkdir -p dist
+          signed_apk="dist/epup-$GITHUB_REF_NAME.apk"
+          "$build_tools/apksigner" sign \
+            --key "$signing_dir/key.pk8" \
+            --cert .github/signing/epup-cert.pem \
+            --out "$signed_apk" \
+            "$signing_dir/aligned.apk"
+          "$build_tools/apksigner" verify --verbose --print-certs "$signed_apk"
+      - name: Upload signed APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-apk
+          path: dist/epup-${{ github.ref_name }}.apk
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  draft:
+    name: Create draft GitHub release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-apk
+          path: dist
+      - name: Attach APK to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="epup-$GITHUB_REF_NAME.apk"
+          if release=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,assets); then
+            if ! jq -e '.isDraft' <<< "$release" > /dev/null; then
+              echo "Release $GITHUB_REF_NAME has already been published." >&2
+              exit 1
+            fi
+            if jq -e --arg name "$apk" 'any(.assets[]; .name == $name and .state == "uploaded")' <<< "$release" > /dev/null; then
+              echo "The draft already contains $apk."
+              exit 0
+            fi
+            gh release upload "$GITHUB_REF_NAME" "dist/$apk" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "dist/$apk" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "epup $GITHUB_REF_NAME" --generate-notes
+          fi
