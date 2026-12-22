@@ -1,9 +1,5 @@
 package com.github.dayflower.epup
 
-import java.io.File
-import java.io.IOException
-import java.io.InputStream
-import java.util.Properties
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -11,6 +7,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.util.Properties
 
 class GalleryTest {
     @get:Rule val temporary = TemporaryFolder()
@@ -25,9 +25,10 @@ class GalleryTest {
             Gallery(root).installSample(profile) { error("The sample is already installed.") }
             val entry = gallery.list(profile).single()
             assertArrayEquals(payload, entry.png.readBytes())
-            val properties = Properties().apply {
-                File(entry.directory, "image.properties").inputStream().use(::load)
-            }
+            val properties =
+                Properties().apply {
+                    File(entry.directory, "image.properties").inputStream().use(::load)
+                }
             assertEquals(profile.fallback.keys, Gallery.storedColors(properties, profile).values.toSet())
         }
 
@@ -52,6 +53,13 @@ class GalleryTest {
 
         val payload = byteArrayOf(42)
         gallery.installSample(Profile.SIX) { payload.inputStream() }
-        assertArrayEquals(payload, gallery.list(Profile.SIX).single().png.readBytes())
+        assertArrayEquals(
+            payload,
+            gallery
+                .list(Profile.SIX)
+                .single()
+                .png
+                .readBytes(),
+        )
     }
 }

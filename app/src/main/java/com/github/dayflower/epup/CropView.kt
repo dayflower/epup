@@ -13,6 +13,8 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 
+// The crop editor creates this view in code with the photo and initial crop.
+@SuppressLint("ViewConstructor")
 internal class CropView(
     context: Context,
     private val photo: Bitmap,
@@ -26,32 +28,37 @@ internal class CropView(
     private val guides = Paint(Paint.ANTI_ALIAS_FLAG)
     private var lastX = 0f
     private var lastY = 0f
-    private val panActions = listOf(
-        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT,
-        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT,
-        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP,
-        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN,
-    )
-    private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-            lastX = detector.focusX
-            lastY = detector.focusY
-            return true
-        }
+    private val panActions =
+        listOf(
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT,
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT,
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP,
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN,
+        )
+    private val pinch =
+        ScaleGestureDetector(
+            context,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    lastX = detector.focusX
+                    lastY = detector.focusY
+                    return true
+                }
 
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            val factor = detector.scaleFactor.toDouble()
-            if (factor <= 0 || !factor.isFinite()) return false
-            val scaled = crop.zoom(factor, fractionX(lastX), fractionY(lastY), photo.width, photo.height)
-            pan(scaled, detector.focusX - lastX, detector.focusY - lastY)
-            lastX = detector.focusX
-            lastY = detector.focusY
-            return true
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val factor = detector.scaleFactor.toDouble()
+                    if (factor <= 0 || !factor.isFinite()) return false
+                    val scaled = crop.zoom(factor, fractionX(lastX), fractionY(lastY), photo.width, photo.height)
+                    pan(scaled, detector.focusX - lastX, detector.focusY - lastY)
+                    lastX = detector.focusX
+                    lastY = detector.focusY
+                    return true
+                }
+            },
+        ).apply {
+            isQuickScaleEnabled = false
+            isStylusScaleEnabled = false
         }
-    }).apply {
-        isQuickScaleEnabled = false
-        isStylusScaleEnabled = false
-    }
 
     init {
         contentDescription = "Photo and square crop area"
@@ -59,6 +66,7 @@ internal class CropView(
     }
 
     private fun fractionX(x: Float) = (x - frame.left).toDouble() / frame.width()
+
     private fun fractionY(y: Float) = (y - frame.top).toDouble() / frame.height()
 
     fun zoom(factor: Double) = update(crop.zoom(factor, 0.5, 0.5, photo.width, photo.height))
@@ -72,12 +80,21 @@ internal class CropView(
         invalidate()
     }
 
-    private fun pan(region: CropRegion, dx: Float, dy: Float) {
+    private fun pan(
+        region: CropRegion,
+        dx: Float,
+        dy: Float,
+    ) {
         val pixelsPerPoint = region.side / frame.width()
         update(region.move(-dx * pixelsPerPoint, -dy * pixelsPerPoint, photo.width, photo.height))
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    override fun onSizeChanged(
+        w: Int,
+        h: Int,
+        oldw: Int,
+        oldh: Int,
+    ) {
         val halfSide = minOf(w, h) * 0.42f
         frame.set(w / 2f - halfSide, h / 2f - halfSide, w / 2f + halfSide, h / 2f + halfSide)
     }
@@ -89,8 +106,12 @@ internal class CropView(
         val scale = frame.width() / crop.side
         val x = frame.left - crop.left * scale
         val y = frame.top - crop.top * scale
-        imageBounds.set(x.toFloat(), y.toFloat(),
-            (x + photo.width * scale).toFloat(), (y + photo.height * scale).toFloat())
+        imageBounds.set(
+            x.toFloat(),
+            y.toFloat(),
+            (x + photo.width * scale).toFloat(),
+            (y + photo.height * scale).toFloat(),
+        )
         guides.style = Paint.Style.FILL
         guides.color = Color.WHITE
         canvas.drawRect(frame, guides)
@@ -125,16 +146,18 @@ internal class CropView(
                 lastX = event.x
                 lastY = event.y
             }
-            MotionEvent.ACTION_MOVE -> if (event.pointerCount == 1) {
-                pan(crop, event.x - lastX, event.y - lastY)
-                lastX = event.x
-                lastY = event.y
-            }
-            MotionEvent.ACTION_POINTER_UP -> if (event.pointerCount == 2) {
-                val remaining = 1 - event.actionIndex
-                lastX = event.getX(remaining)
-                lastY = event.getY(remaining)
-            }
+            MotionEvent.ACTION_MOVE ->
+                if (event.pointerCount == 1) {
+                    pan(crop, event.x - lastX, event.y - lastY)
+                    lastX = event.x
+                    lastY = event.y
+                }
+            MotionEvent.ACTION_POINTER_UP ->
+                if (event.pointerCount == 2) {
+                    val remaining = 1 - event.actionIndex
+                    lastX = event.getX(remaining)
+                    lastY = event.getY(remaining)
+                }
         }
         return true
     }
@@ -144,7 +167,10 @@ internal class CropView(
         panActions.forEach(info::addAction)
     }
 
-    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+    override fun performAccessibilityAction(
+        action: Int,
+        arguments: Bundle?,
+    ): Boolean {
         if (frame.isEmpty) return super.performAccessibilityAction(action, arguments)
         val step = frame.width() / 8
         when (action) {

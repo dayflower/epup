@@ -1,10 +1,11 @@
 plugins {
-    id("com.android.application") version "9.2.1"
+    id("com.android.application")
+    id("org.jlleitschuh.gradle.ktlint")
 }
 
 android {
     namespace = "com.github.dayflower.epup"
-    compileSdk = 36
+    compileSdk = 37
     buildFeatures.buildConfig = true
 
     defaultConfig {

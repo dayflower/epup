@@ -3,10 +3,14 @@ package com.github.dayflower.epup
 import java.io.IOException
 
 internal fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
+
 internal fun Byte.unsigned() = toInt() and 0xff
+
 internal fun ByteArray.hex() = joinToString(" ") { "%02X".format(it.unsigned()) }
 
-internal enum class Ink(val id: Int) {
+internal enum class Ink(
+    val id: Int,
+) {
     BLACK(0),
     WHITE(1),
     RED(2),
@@ -23,20 +27,46 @@ internal enum class Profile(
 ) {
     // OpenDisplay/epaper-dithering, spectra_7_3_6color_cr30.json (7.3-inch Spectra 6).
     // Panel-white-relative D65 Lab converted to sRGB for use as an approximation.
-    SIX("Hipoink Einky 1.54 inch (6 colors)", 240, mapOf(
-        Ink.BLACK to 0, Ink.WHITE to 1, Ink.RED to 3,
-        Ink.YELLOW to 2, Ink.GREEN to 6, Ink.BLUE to 5,
-    ), mapOf(
-        Ink.BLACK to 0x493450, Ink.WHITE to 0xffffff, Ink.RED to 0xba3227,
-        Ink.YELLOW to 0xfffb06, Ink.GREEN to 0x3f8b6c, Ink.BLUE to 0x2a7dd5,
-    )),
+    SIX(
+        "Hipoink Einky 1.54 inch (6 colors)",
+        240,
+        mapOf(
+            Ink.BLACK to 0,
+            Ink.WHITE to 1,
+            Ink.RED to 3,
+            Ink.YELLOW to 2,
+            Ink.GREEN to 6,
+            Ink.BLUE to 5,
+        ),
+        mapOf(
+            Ink.BLACK to 0x493450,
+            Ink.WHITE to 0xffffff,
+            Ink.RED to 0xba3227,
+            Ink.YELLOW to 0xfffb06,
+            Ink.GREEN to 0x3f8b6c,
+            Ink.BLUE to 0x2a7dd5,
+        ),
+    ),
+
     // OpenDisplay/epaper-dithering, bwry16_measured.json (2.9-inch GDEY029F51H).
     // Approximate ink swatches from a photograph, converted from panel-white-relative D65 Lab.
-    FOUR("Hipoink Einky 1.54 inch (4 colors)", 200, mapOf(
-        Ink.BLACK to 0, Ink.WHITE to 1, Ink.YELLOW to 2, Ink.RED to 3,
-    ), mapOf(
-        Ink.BLACK to 0x231416, Ink.WHITE to 0xffffff, Ink.YELLOW to 0xffdb1f, Ink.RED to 0xe04e4a,
-    ));
+    FOUR(
+        "Hipoink Einky 1.54 inch (4 colors)",
+        200,
+        mapOf(
+            Ink.BLACK to 0,
+            Ink.WHITE to 1,
+            Ink.YELLOW to 2,
+            Ink.RED to 3,
+        ),
+        mapOf(
+            Ink.BLACK to 0x231416,
+            Ink.WHITE to 0xffffff,
+            Ink.YELLOW to 0xffdb1f,
+            Ink.RED to 0xe04e4a,
+        ),
+    ),
+    ;
 
     fun argb(ink: Ink) = appearanceRgb.getValue(ink) or 0xff000000.toInt()
 }
@@ -52,7 +82,10 @@ internal data class Keychain(
     val paletteError: String? = null,
 )
 
-internal class ProtocolError(message: String, cause: Throwable? = null) : IOException(message, cause)
+internal class ProtocolError(
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
 
 internal object Identification {
     val request get() = bytes(0x00, 0xd1, 0x00, 0x00, 0x00)
@@ -63,8 +96,10 @@ internal object Identification {
     private val verifiedFourD1 = bytes(1, 0x10, 0, 0, 0, 0, 0)
 
     fun hasVerifiedFourColorLayout(keychain: Keychain): Boolean =
-        keychain.profile == Profile.FOUR && keychain.tlvs[0xa0].contentEquals(fourReportedAsTwo) &&
-            keychain.tlvs[0xd1].contentEquals(verifiedFourD1) && 0xe0 !in keychain.tlvs
+        keychain.profile == Profile.FOUR &&
+            keychain.tlvs[0xa0].contentEquals(fourReportedAsTwo) &&
+            keychain.tlvs[0xd1].contentEquals(verifiedFourD1) &&
+            0xe0 !in keychain.tlvs
 
     fun read(response: ByteArray): Keychain {
         if (response.size < 2) throw ProtocolError("Get Config Info returned no complete status word.")
@@ -87,11 +122,12 @@ internal object Identification {
 
         val a0 = tlvs[0xa0]
         val d1 = tlvs[0xd1]
-        val capability = when (d1?.firstOrNull()?.unsigned()) {
-            0 -> Compression.UNSUPPORTED
-            1 -> Compression.SUPPORTED
-            else -> Compression.UNKNOWN
-        }
+        val capability =
+            when (d1?.firstOrNull()?.unsigned()) {
+                0 -> Compression.UNSUPPORTED
+                1 -> Compression.SUPPORTED
+                else -> Compression.UNKNOWN
+            }
         val prefix = d1?.take(2)?.toByteArray()
         val profile: Profile
         when {
@@ -109,7 +145,10 @@ internal object Identification {
         }
     }
 
-    private fun resolvePalette(profile: Profile, table: ByteArray?): Map<Ink, Int> {
+    private fun resolvePalette(
+        profile: Profile,
+        table: ByteArray?,
+    ): Map<Ink, Int> {
         if (table == null) return profile.fallback
         require(profile == Profile.SIX) { "The four-color E0 format has yet to be verified." }
         require(table.size >= 2 && table[0].unsigned() == 0x46 && table[1].unsigned() == 0xe0) {

@@ -2,8 +2,11 @@ package com.github.dayflower.epup
 
 import java.io.ByteArrayOutputStream
 
-internal enum class LzoPolicy(val label: String) {
-    WHEN_SMALLER("Compress when smaller"), LITERAL("Always use literal-only LZO1X"),
+internal enum class LzoPolicy(
+    val label: String,
+) {
+    WHEN_SMALLER("Compress when smaller"),
+    LITERAL("Always use literal-only LZO1X"),
 }
 
 internal enum class FourColorOrientation { HIPOINK, GOOD_DISPLAY }
@@ -25,12 +28,13 @@ internal object PanelEncoding {
             for (group in 0 until size step pixelsPerByte) {
                 var packed = 0
                 for (pixel in group until group + pixelsPerByte) {
-                    val index = when {
-                        image.profile == Profile.SIX -> line * size + size - 1 - pixel
-                        // Inverse of a clockwise rotation after the optional horizontal flip.
-                        orientation == FourColorOrientation.HIPOINK -> line * size + size - 1 - pixel
-                        else -> line * size + pixel
-                    }
+                    val index =
+                        when {
+                            image.profile == Profile.SIX -> line * size + size - 1 - pixel
+                            // Inverse of a clockwise rotation after the optional horizontal flip.
+                            orientation == FourColorOrientation.HIPOINK -> line * size + size - 1 - pixel
+                            else -> line * size + pixel
+                        }
                     packed = (packed shl bits) or indexed[index]
                 }
                 frame[output++] = packed.toByte()
@@ -42,14 +46,19 @@ internal object PanelEncoding {
 }
 
 internal object Lzo1x {
-    private data class Match(val start: Int, val length: Int, val distance: Int)
+    private data class Match(
+        val start: Int,
+        val length: Int,
+        val distance: Int,
+    )
 
     fun literal(input: ByteArray): ByteArray {
         require(input.size in 1..2000)
-        return ByteArrayOutputStream().apply {
-            writeLiterals(input, 0, input.size, first = true)
-            write(bytes(0x11, 0, 0))
-        }.toByteArray()
+        return ByteArrayOutputStream()
+            .apply {
+                writeLiterals(input, 0, input.size, first = true)
+                write(bytes(0x11, 0, 0))
+            }.toByteArray()
     }
 
     fun compress(input: ByteArray): ByteArray {
@@ -76,31 +85,41 @@ internal object Lzo1x {
         }
         if (matches.isEmpty()) return literal(input)
 
-        return ByteArrayOutputStream().apply {
-            writeLiterals(input, 0, matches.first().start, first = true)
-            matches.forEachIndexed { index, match ->
-                val end = match.start + match.length
-                val next = matches.getOrNull(index + 1)?.start ?: input.size
-                val gap = next - end
-                // M3 stores the match length, offset, and up to three following literals.
-                val length = match.length - 2
-                if (length <= 31) write(32 or length) else {
-                    write(32)
-                    writeExtendedLength(length - 31)
+        return ByteArrayOutputStream()
+            .apply {
+                writeLiterals(input, 0, matches.first().start, first = true)
+                matches.forEachIndexed { index, match ->
+                    val end = match.start + match.length
+                    val next = matches.getOrNull(index + 1)?.start ?: input.size
+                    val gap = next - end
+                    // M3 stores the match length, offset, and up to three following literals.
+                    val length = match.length - 2
+                    if (length <= 31) {
+                        write(32 or length)
+                    } else {
+                        write(32)
+                        writeExtendedLength(length - 31)
+                    }
+                    val offset = (match.distance - 1) shl 2
+                    write(offset or if (gap <= 3) gap else 0)
+                    write(offset ushr 8)
+                    writeLiterals(input, end, gap, first = false)
                 }
-                val offset = (match.distance - 1) shl 2
-                write(offset or if (gap <= 3) gap else 0)
-                write(offset ushr 8)
-                writeLiterals(input, end, gap, first = false)
-            }
-            write(bytes(0x11, 0, 0))
-        }.toByteArray()
+                write(bytes(0x11, 0, 0))
+            }.toByteArray()
     }
 
-    private fun key(data: ByteArray, at: Int) =
-        (data[at].unsigned() shl 16) or (data[at + 1].unsigned() shl 8) or data[at + 2].unsigned()
+    private fun key(
+        data: ByteArray,
+        at: Int,
+    ) = (data[at].unsigned() shl 16) or (data[at + 1].unsigned() shl 8) or data[at + 2].unsigned()
 
-    private fun ByteArrayOutputStream.writeLiterals(data: ByteArray, start: Int, count: Int, first: Boolean) {
+    private fun ByteArrayOutputStream.writeLiterals(
+        data: ByteArray,
+        start: Int,
+        count: Int,
+        first: Boolean,
+    ) {
         when {
             first && count <= 238 -> write(17 + count)
             count > 18 -> {
@@ -122,7 +141,10 @@ internal object Lzo1x {
     }
 }
 
-internal class D3Payload(val commands: List<ByteArray>, val compressed: Boolean) {
+internal class D3Payload(
+    val commands: List<ByteArray>,
+    val compressed: Boolean,
+) {
     val byteCount = commands.sumOf { it.size }
     val largestCommand = commands.maxOf { it.size }
 }
@@ -139,17 +161,23 @@ internal object D3 {
         return if (compressed.byteCount < literal.byteCount) compressed else literal
     }
 
-    private fun fragment(destinations: List<ByteArray>, encode: (ByteArray) -> ByteArray): List<ByteArray> = buildList {
-        destinations.forEachIndexed { destination, data ->
-            for ((block, offset) in (data.indices step 2000).withIndex()) {
-                val stream = encode(data.copyOfRange(offset, minOf(offset + 2000, data.size)))
-                for ((fragment, start) in (stream.indices step 250).withIndex()) {
-                    val end = minOf(start + 250, stream.size)
-                    val last = if (end == stream.size) 1 else 0
-                    add(bytes(0xf0, 0xd3, destination, last, end - start + 2, block, fragment) +
-                        stream.copyOfRange(start, end))
+    private fun fragment(
+        destinations: List<ByteArray>,
+        encode: (ByteArray) -> ByteArray,
+    ): List<ByteArray> =
+        buildList {
+            destinations.forEachIndexed { destination, data ->
+                for ((block, offset) in (data.indices step 2000).withIndex()) {
+                    val stream = encode(data.copyOfRange(offset, minOf(offset + 2000, data.size)))
+                    for ((fragment, start) in (stream.indices step 250).withIndex()) {
+                        val end = minOf(start + 250, stream.size)
+                        val last = if (end == stream.size) 1 else 0
+                        add(
+                            bytes(0xf0, 0xd3, destination, last, end - start + 2, block, fragment) +
+                                stream.copyOfRange(start, end),
+                        )
+                    }
                 }
             }
         }
-    }
 }

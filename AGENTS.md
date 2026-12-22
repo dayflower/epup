@@ -4,7 +4,7 @@ epup is a Kotlin Android app that prepares images for Hipoink Einky e-paper keyc
 
 ## Build and run
 
-Open the repository root in Android Studio with support for Android Gradle Plugin 9.2, or use the Gradle wrapper from the command line. Use JDK 17 or later and install Android SDK Platform 36 and SDK Build Tools 36.0.0. For command-line builds, set `ANDROID_HOME` to the SDK directory if Gradle cannot locate it. The project uses AGP 9.2.1 and Gradle 9.4.1, targets API 36, and supports Android 9 (API 28) and later. [AGP 9.2 compatibility](https://developer.android.com/build/releases/agp-9-2-0-release-notes#compatibility)
+Open the repository root in Android Studio with support for Android Gradle Plugin 9.2, or use the Gradle wrapper from the command line. Use JDK 17 or later and install Android SDK Platform 37 and SDK Build Tools 36.0.0. For command-line builds, set `ANDROID_HOME` to the SDK directory if Gradle cannot locate it. The project uses AGP 9.2.1 and Gradle 9.4.1, targets API 36, and supports Android 9 (API 28) and later. [AGP 9.2 compatibility](https://developer.android.com/build/releases/agp-9-2-0-release-notes#compatibility)
 
 ```sh
 ./gradlew :app:testDebugUnitTest

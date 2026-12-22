@@ -8,21 +8,28 @@ import java.io.InputStream
 import java.util.Properties
 import java.util.UUID
 
-internal fun PreparedImage.bitmap(): Bitmap =
-    Bitmap.createBitmap(rgbPixels(), profile.size, profile.size, Bitmap.Config.ARGB_8888)
+internal fun PreparedImage.bitmap(): Bitmap = Bitmap.createBitmap(rgbPixels(), profile.size, profile.size, Bitmap.Config.ARGB_8888)
 
-internal data class GalleryEntry(val directory: File, val savedAt: Long) {
+internal data class GalleryEntry(
+    val directory: File,
+    val savedAt: Long,
+) {
     val png get() = File(directory, "image.png")
 }
 
-internal class Gallery(private val root: File) {
+internal class Gallery(
+    private val root: File,
+) {
     fun list(profile: Profile): List<GalleryEntry> =
-        directory(profile).listFiles().orEmpty()
+        directory(profile)
+            .listFiles()
+            .orEmpty()
             .filter {
-                it.isDirectory && !it.name.startsWith(".") &&
-                    File(it, "image.png").isFile && File(it, "image.properties").isFile
-            }
-            .map { GalleryEntry(it, it.lastModified()) }
+                it.isDirectory &&
+                    !it.name.startsWith(".") &&
+                    File(it, "image.png").isFile &&
+                    File(it, "image.properties").isFile
+            }.map { GalleryEntry(it, it.lastModified()) }
             .sortedByDescending { it.savedAt }
 
     fun save(image: PreparedImage): GalleryEntry =
@@ -35,7 +42,10 @@ internal class Gallery(private val root: File) {
             }
         }
 
-    fun installSample(profile: Profile, openPng: () -> InputStream) {
+    fun installSample(
+        profile: Profile,
+        openPng: () -> InputStream,
+    ) {
         synchronized(sampleLock) {
             val parent = directory(profile)
             val target = File(parent, SAMPLE_ID)
@@ -88,10 +98,14 @@ internal class Gallery(private val root: File) {
         return true
     }
 
-    fun load(entry: GalleryEntry, profile: Profile): PreparedImage {
-        val properties = Properties().apply {
-            File(entry.directory, "image.properties").inputStream().use(::load)
-        }
+    fun load(
+        entry: GalleryEntry,
+        profile: Profile,
+    ): PreparedImage {
+        val properties =
+            Properties().apply {
+                File(entry.directory, "image.properties").inputStream().use(::load)
+            }
         val colors = storedColors(properties, profile)
         val bitmap = requireNotNull(BitmapFactory.decodeFile(entry.png.path))
         try {
@@ -110,13 +124,19 @@ internal class Gallery(private val root: File) {
 
         fun metadata(image: PreparedImage) = metadata(image.profile, image.colors)
 
-        private fun metadata(profile: Profile, colors: Set<Ink>) = Properties().apply {
+        private fun metadata(
+            profile: Profile,
+            colors: Set<Ink>,
+        ) = Properties().apply {
             setProperty("version", "1")
             setProperty("profile", profile.name)
             colors.forEach { setProperty("rgb.%06x".format(profile.argb(it) and 0xffffff), it.name) }
         }
 
-        fun storedColors(properties: Properties, profile: Profile): Map<Int, Ink> {
+        fun storedColors(
+            properties: Properties,
+            profile: Profile,
+        ): Map<Int, Ink> {
             require(properties.getProperty("version") == "1")
             require(properties.getProperty("profile") == profile.name)
             return properties.stringPropertyNames().filter { it.startsWith("rgb.") }.associate { key ->
