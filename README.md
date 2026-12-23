@@ -19,10 +19,10 @@ Compatibility also depends on the device's configuration. Look for **Ready to tr
 ## Update your e-paper display
 
 1. Open epup and hold the device against the back of your phone to identify it. Tap **Open gallery** once it has been read.
-2. To use your own image, tap **Add photo** and choose one. Use **Resize** to crop, stretch, or fit it with white padding. Use **Reduction** to compare how different dithering methods render the image in the display's colors. When the preview looks right, tap **Save to gallery**.
+2. To use your own image, tap **Add photo** and choose one. Select **Crop**, **Fit**, or **Stretch** to preview a preset. Open **Adjust** to move or scale the photo with its proportions preserved. White fills any uncovered area. Use **Reduction** to compare how different dithering methods render the image in the display's colors, then tap **Save to gallery**.
 3. Open the saved image or the included sample in the gallery and tap **Transfer to keychain**. When prompted, hold the device against the phone and keep it in place until epup shows **Display update complete**.
 
-If the device is hard to read, move it slowly across the back of your phone to find the NFC antenna. If it moves out of range during transfer, return to **Image details** and start the transfer again.
+If the device is hard to read, move it slowly across the back of your phone to find the NFC antenna. If it moves out of range while sending, tap **Retry transfer**. If epup cannot confirm the refresh, check the keychain's display.
 
 The 4-color and 6-color models have separate galleries. To switch models, open the gallery menu and choose **Read another tag**.
 

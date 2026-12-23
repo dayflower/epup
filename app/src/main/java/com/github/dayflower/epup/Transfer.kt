@@ -5,19 +5,35 @@ import java.io.IOException
 
 internal interface TagTransport : Closeable {
     val maxTransceiveLength: Int
-    fun exchange(request: ByteArray, timeoutMillis: Int): ByteArray
+
+    fun exchange(
+        request: ByteArray,
+        timeoutMillis: Int,
+    ): ByteArray
 }
 
 internal sealed interface Progress {
-    data class Transferring(val sent: Int, val total: Int) : Progress
-    data class Refreshing(val startedAtMillis: Long) : Progress
-    data class Completed(val refreshMillis: Long) : Progress
+    data class Transferring(
+        val sent: Int,
+        val total: Int,
+    ) : Progress
+
+    data class Refreshing(
+        val startedAtMillis: Long,
+    ) : Progress
+
+    data class Completed(
+        val refreshMillis: Long,
+    ) : Progress
 }
 
 internal enum class TransferPhase { DESTINATION, IMAGE, REFRESH }
 
-internal class TransferError(val phase: TransferPhase, message: String, cause: Exception) :
-    IOException(message, cause)
+internal class TransferError(
+    val phase: TransferPhase,
+    message: String,
+    cause: Exception,
+) : IOException(message, cause)
 
 internal class PreparedTransfer(
     val image: PreparedImage,
@@ -42,8 +58,7 @@ internal class Transfer(
         private val idle = bytes(0, 0x90, 0)
         private val busy = bytes(1, 0x90, 0)
 
-        fun identify(transport: TagTransport): Keychain =
-            Identification.read(transport.exchange(Identification.request, EXCHANGE_TIMEOUT))
+        fun identify(transport: TagTransport): Keychain = Identification.read(transport.exchange(Identification.request, EXCHANGE_TIMEOUT))
 
         fun prepare(
             image: PreparedImage,
@@ -51,27 +66,42 @@ internal class Transfer(
             policy: LzoPolicy,
         ): PreparedTransfer {
             val codes = uploadCodes(image, keychain)
-            return PreparedTransfer(image, codes, policy,
-                D3.build(PanelEncoding.encode(image, codes), policy))
+            return PreparedTransfer(
+                image,
+                codes,
+                policy,
+                D3.build(PanelEncoding.encode(image, codes), policy),
+            )
         }
 
-        fun blockedReason(keychain: Keychain): String? = when {
-            keychain.profile == null -> keychain.assessment
-            keychain.palette == null -> keychain.paletteError ?: "No compatible palette."
-            keychain.compression == Compression.UNKNOWN -> "The compression capability could not be determined."
-            keychain.compression == Compression.UNSUPPORTED -> "There is no verified raw D2 upload path."
-            keychain.profile == Profile.FOUR && !Identification.hasVerifiedFourColorLayout(keychain) ->
-                "This four-color configuration has no verified upload path."
-            else -> null
-        }
-
-        private fun uploadCodes(image: PreparedImage, keychain: Keychain): Map<Ink, Int> {
-            blockedReason(keychain)?.let { throw ProtocolError(it) }
-            if (image.profile != keychain.profile) throw ProtocolError("The destination profile does not match the saved image.")
-            val palette = checkNotNull(keychain.palette)
-            return image.colors.associateWith { ink ->
-                palette[ink] ?: throw ProtocolError("The destination palette cannot represent ${ink.name.lowercase()}.")
+        fun blockedReason(keychain: Keychain): String? =
+            when {
+                keychain.profile == null -> keychain.assessment
+                keychain.palette == null -> keychain.paletteError ?: "No compatible palette."
+                keychain.compression == Compression.UNKNOWN -> "The compression capability could not be determined."
+                keychain.compression == Compression.UNSUPPORTED -> "There is no verified raw D2 upload path."
+                keychain.profile == Profile.FOUR && !Identification.hasVerifiedFourColorLayout(keychain) ->
+                    "This four-color configuration has no verified upload path."
+                else -> null
             }
+
+        private fun uploadCodes(
+            image: PreparedImage,
+            keychain: Keychain,
+        ): Map<Ink, Int> {
+            blockedReason(keychain, image)?.let { throw ProtocolError(it) }
+            return image.colors.associateWith(checkNotNull(keychain.palette)::getValue)
+        }
+
+        fun blockedReason(
+            keychain: Keychain,
+            image: PreparedImage,
+        ): String? {
+            blockedReason(keychain)?.let { return it }
+            if (image.profile != keychain.profile) return "The destination profile does not match the saved image."
+            val palette = checkNotNull(keychain.palette)
+            val missingInk = image.colors.firstOrNull { it !in palette }
+            return missingInk?.let { "The destination palette cannot represent ${it.name.lowercase()}." }
         }
     }
 
@@ -89,14 +119,20 @@ internal class Transfer(
             return left
         }
 
-        fun exchange(command: ByteArray, until: Long = deadline): ByteArray {
+        fun exchange(
+            command: ByteArray,
+            until: Long = deadline,
+        ): ByteArray {
             val timeout = minOf(EXCHANGE_TIMEOUT.toLong(), remaining(until)).toInt()
             val response = transport.exchange(command, timeout)
             remaining(until)
             return response
         }
 
-        fun waitFor(millis: Long, until: Long) {
+        fun waitFor(
+            millis: Long,
+            until: Long,
+        ) {
             sleep(minOf(millis, remaining(until)))
             remaining(until)
         }
@@ -109,11 +145,16 @@ internal class Transfer(
                 throw ProtocolError("Detected ${actual.label}. Hold a ${expected.label} against the phone.")
             }
             val codes = uploadCodes(prepared.image, destination)
-            val payload = if (codes == prepared.codes) prepared.payload else {
-                D3.build(PanelEncoding.encode(prepared.image, codes), prepared.policy)
-            }
+            val payload =
+                if (codes == prepared.codes) {
+                    prepared.payload
+                } else {
+                    D3.build(PanelEncoding.encode(prepared.image, codes), prepared.policy)
+                }
             if (transport.maxTransceiveLength < payload.largestCommand) {
-                throw ProtocolError("The phone allows ${transport.maxTransceiveLength} bytes per exchange. This upload needs ${payload.largestCommand}.")
+                throw ProtocolError(
+                    "The phone allows ${transport.maxTransceiveLength} bytes per exchange. This upload needs ${payload.largestCommand}.",
+                )
             }
 
             phase = TransferPhase.IMAGE
@@ -146,11 +187,12 @@ internal class Transfer(
                 waitFor(POLL_INTERVAL, refreshDeadline)
             }
         } catch (e: IOException) {
-            val message = when (phase) {
-                TransferPhase.DESTINATION -> "Destination check failed."
-                TransferPhase.IMAGE -> "Transfer interrupted. Start a new upload from the beginning."
-                TransferPhase.REFRESH -> "Display refresh could not be confirmed."
-            }
+            val message =
+                when (phase) {
+                    TransferPhase.DESTINATION -> "Destination check failed."
+                    TransferPhase.IMAGE -> "Transfer interrupted. Start a new upload from the beginning."
+                    TransferPhase.REFRESH -> "Display refresh could not be confirmed."
+                }
             throw TransferError(phase, "$message ${e.message.orEmpty()}".trim(), e)
         }
     }

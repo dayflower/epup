@@ -4,7 +4,10 @@ import android.nfc.Tag
 import android.nfc.tech.IsoDep
 import java.io.IOException
 
-internal class AndroidNfc(tag: Tag, private val active: () -> Boolean) : TagTransport {
+internal class AndroidNfc(
+    tag: Tag,
+    private val active: () -> Boolean,
+) : TagTransport {
     private val connection = IsoDep.get(tag) ?: throw ProtocolError("The tag does not support ISO-DEP.")
     override val maxTransceiveLength get() = connection.maxTransceiveLength
 
@@ -17,7 +20,10 @@ internal class AndroidNfc(tag: Tag, private val active: () -> Boolean) : TagTran
         }
     }
 
-    override fun exchange(request: ByteArray, timeoutMillis: Int): ByteArray {
+    override fun exchange(
+        request: ByteArray,
+        timeoutMillis: Int,
+    ): ByteArray {
         checkActive()
         return try {
             connection.timeout = timeoutMillis

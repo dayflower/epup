@@ -2,7 +2,6 @@
     <string name="app_name">epup</string>
     <string name="identify_keychain">Identify keychain</string>
     <string name="add_photo">Add photo</string>
-    <string name="add_photo_tile">＋\nAdd photo</string>
     <string name="gallery_image">Image saved %1$s</string>
     <string name="selected_gallery_image">Image saved %1$s, selected</string>
 </resources>
