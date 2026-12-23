@@ -1,8 +1,7 @@
 name: Android release
 
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,9 +12,11 @@ concurrency:
 jobs:
   build:
     name: Build and sign release APK
-    if: ${{ !github.event.deleted }}
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     defaults:
       run:
         shell: bash
@@ -25,18 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Validate release tag
-        run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'Release tags must use vX.Y.Z.' >&2
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            echo 'The release tag must point to a commit on main.' >&2
-            exit 1
-          fi
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -47,16 +37,19 @@ jobs:
           "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'platforms;android-37.0' "build-tools;$BUILD_TOOLS_VERSION"
       - name: Check and build
         run: ./gradlew --no-daemon --continue :app:check :app:assembleRelease
-      - name: Verify APK version matches tag
+      - name: Derive release tag from APK version
+        id: version
         run: |
           version=$(jq -er '.elements[0].versionName' app/build/outputs/apk/release/output-metadata.json)
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "Tag $GITHUB_REF_NAME does not match APK version $version." >&2
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "APK versionName must use X.Y.Z. Found: $version" >&2
             exit 1
           fi
+          printf 'tag=v%s\n' "$version" >> "$GITHUB_OUTPUT"
       - name: Sign and verify APK
         env:
           ANDROID_SIGNING_KEY_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_BASE64 }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
           if [[ -z "$ANDROID_SIGNING_KEY_BASE64" ]]; then
             echo 'Set the ANDROID_SIGNING_KEY_BASE64 Actions secret before releasing.' >&2
@@ -72,7 +65,7 @@ jobs:
 
           "$build_tools/zipalign" -P 16 -f 4 "$UNSIGNED_APK" "$signing_dir/aligned.apk"
           mkdir -p dist
-          signed_apk="dist/epup-$GITHUB_REF_NAME.apk"
+          signed_apk="dist/epup-$RELEASE_TAG.apk"
           "$build_tools/apksigner" sign \
             --key "$signing_dir/key.pk8" \
             --cert .github/signing/epup-cert.pem \
@@ -83,7 +76,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-apk
-          path: dist/epup-${{ github.ref_name }}.apk
+          path: dist/epup-${{ steps.version.outputs.tag }}.apk
           if-no-files-found: error
           retention-days: 14
           overwrite: true
@@ -100,23 +93,36 @@ jobs:
         with:
           name: signed-apk
           path: dist
-      - name: Attach APK to draft release
+      - name: Create release tag and attach APK to draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
         run: |
-          apk="epup-$GITHUB_REF_NAME.apk"
-          if release=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,assets); then
+          apk="epup-$RELEASE_TAG.apk"
+          test -s "dist/$apk"
+
+          if tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.sha'); then
+            if [[ "$tag_sha" != "$GITHUB_SHA" ]]; then
+              echo "Tag $RELEASE_TAG already exists and does not point to $GITHUB_SHA." >&2
+              exit 1
+            fi
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$GITHUB_SHA" > /dev/null
+          fi
+
+          if release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets); then
             if ! jq -e '.isDraft' <<< "$release" > /dev/null; then
-              echo "Release $GITHUB_REF_NAME has already been published." >&2
+              echo "Release $RELEASE_TAG has already been published." >&2
               exit 1
             fi
             if jq -e --arg name "$apk" 'any(.assets[]; .name == $name and .state == "uploaded")' <<< "$release" > /dev/null; then
               echo "The draft already contains $apk."
               exit 0
             fi
-            gh release upload "$GITHUB_REF_NAME" "dist/$apk" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$RELEASE_TAG" "dist/$apk" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "dist/$apk" --repo "$GITHUB_REPOSITORY" \
-              --draft --verify-tag --title "epup $GITHUB_REF_NAME" --generate-notes
+            gh release create "$RELEASE_TAG" "dist/$apk" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "epup $RELEASE_TAG" --generate-notes
           fi
